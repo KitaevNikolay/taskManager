@@ -213,3 +213,38 @@ export function taskState(meta: Meta | null, t: Pick<Task, 'group_id' | 'stage_i
     paused: byStage ? meta!.pauseStageIds.includes(t.stage_id ?? -1) : t.status === 6,
   };
 }
+
+// ---------- Активность сотрудников ----------
+export type ActKind = 'time' | 'status' | 'stage' | 'new' | 'other';
+export interface ActEvent { at: string; emp: number; kind: ActKind; text: string; seconds?: number }
+export interface ActCounters { seconds: number; entries: number; status: number; stage: number; other: number }
+export interface ActTask {
+  id: number;
+  title: string;
+  status: string;
+  group: string | null;
+  url: string;
+  local: boolean;
+  seconds: number;
+  lastAt: string;
+  perEmp: Record<number, ActCounters>;
+  events: ActEvent[];
+}
+export interface ActivityReport {
+  from: string;
+  to: string;
+  generatedAt: string;
+  employees: number[];
+  days: string[];
+  daily: Record<number, Record<string, number>>;
+  totals: Record<number, ActCounters & { tasks: number }>;
+  tasks: ActTask[];
+}
+
+/** Длительность: «7 ч 30 мин», «45 мин» */
+export function fmtDuration(sec: number) {
+  const m = Math.round(sec / 60);
+  if (m < 60) return `${m} мин`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} ч ${m % 60} мин` : `${h} ч`;
+}

@@ -155,6 +155,7 @@ export function EmployeesPage() {
                   </td>
                   <td className="actions">
                     <a className="btn ghost sm" href={`#/queues?employee=${e.id}`}>Задачи</a>
+                    <a className="btn ghost sm" href={`#/activity?employee=${e.id}`} title="Учтённое время и изменения задач за период">Активность</a>
                     <button className="btn ghost sm" onClick={() => edit(e)}>Изменить</button>
                     <button className="btn ghost sm danger" onClick={() => remove(e)}>Удалить</button>
                   </td>

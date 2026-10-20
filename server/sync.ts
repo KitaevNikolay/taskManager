@@ -8,7 +8,7 @@ export const STATUS_NAMES: Record<number, string> = {
   1: 'Новая', 2: 'Ждёт выполнения', 3: 'Выполняется', 4: 'Ждёт контроля', 5: 'Завершена', 6: 'Отложена', 7: 'Отклонена',
 };
 
-const FIELD_NAMES: Record<string, string> = {
+export const FIELD_NAMES: Record<string, string> = {
   STATUS: 'Статус', STAGE: 'Стадия', RESPONSIBLE_ID: 'Ответственный', DEADLINE: 'Крайний срок', TITLE: 'Название',
   DESCRIPTION: 'Описание', AUDITORS: 'Наблюдатели', ACCOMPLICES: 'Соисполнители', TAGS: 'Теги', GROUP_ID: 'Группа',
   PRIORITY: 'Приоритет', START_DATE_PLAN: 'План. начало', END_DATE_PLAN: 'План. окончание', DEPENDS_ON: 'Зависимости',
@@ -74,7 +74,7 @@ function upsertTask(t: B24Task) {
   );
 }
 
-function userName(id: string | number | null | undefined): string {
+export function userName(id: string | number | null | undefined): string {
   if (!id) return '—';
   const e = q.get<{ name: string }>('SELECT name FROM employees WHERE id = ? LIMIT 1', Number(id));
   if (e) return e.name;
@@ -82,7 +82,7 @@ function userName(id: string | number | null | undefined): string {
   return t?.responsible_name || `#${id}`;
 }
 
-function fmtValue(field: string, v: string | null): string {
+export function fmtValue(field: string, v: string | null): string {
   if (v === null || v === '') return '—';
   if (field === 'STATUS') return STATUS_NAMES[Number(v)] || v;
   if (field === 'RESPONSIBLE_ID' || field === 'CREATED_BY') return userName(v);

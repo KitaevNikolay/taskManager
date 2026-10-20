@@ -8,6 +8,7 @@ import { absencesApi, absenceInfo, dayoffStats } from './absences.ts';
 import { notifyApi } from './notify.ts';
 import { notesApi } from './notes.ts';
 import { departmentsApi } from './departments.ts';
+import { activityApi } from './activity.ts';
 import { absentDays, addWorkdays, nextWorkday, todayYmd, workdaysBetween } from './calendar.ts';
 import {
   SCOPE_SQL, ScopeError, assertDepartmentGroup, assertEmployee, assertTaskAccess, inWorkSql, stageRoles, taskState, userDepartments,
@@ -18,6 +19,7 @@ api.use(absencesApi);
 api.use(notifyApi);
 api.use(notesApi);
 api.use(departmentsApi);
+api.use(activityApi);
 
 class HttpError extends Error {
   constructor(public status: number, message: string) {

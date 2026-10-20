@@ -725,3 +725,88 @@ button.load-task { display: block; overflow: hidden; text-overflow: ellipsis; }
 .g-node.done { opacity: 0.45; }
 .g-node.dim { opacity: 0.2; }
 .g-node text { fill: var(--text); font-size: 11px; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; pointer-events: none; }
+
+/* ---------- Активность ---------- */
+/* Цвета серий графиков: 8 слотов, порядок проверен на различимость (в т.ч. при дальтонизме) */
+:root {
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
+  --s-other: #a3a9b0; --viz-grid: #eceef1; --viz-base: #c9ced4;
+}
+:root[data-theme="dark"] {
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767;
+  --s-other: #6b747d; --viz-grid: #2a2f35; --viz-base: #3d444c;
+}
+.act-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.act-filters select { max-width: 260px; }
+.act-filters-right { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.act-body { display: flex; flex-direction: column; gap: 16px; transition: opacity 0.15s; }
+.act-body.stale { opacity: 0.55; }
+.act-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+.act-stat { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; }
+.act-stat > span { font-size: 12.5px; color: var(--muted); }
+.act-stat > b { font-size: 22px; font-weight: 600; }
+.act-charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .act-charts { grid-template-columns: minmax(0, 1fr); } }
+.act-table-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; }
+.act-table-head h3 { margin: 0; }
+.act-row { cursor: pointer; }
+.act-row:hover td, .act-row.open td { background: var(--surface-2); }
+.act-tasks td:first-child { min-width: 280px; }
+.act-tasks td.nums { white-space: nowrap; }
+.act-task { display: flex; gap: 8px; align-items: flex-start; }
+.act-task .load-caret { margin-top: 3px; }
+.act-who { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; }
+.act-who > span, .act-ev-who { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.act-events-row > td { background: var(--surface-2); padding-top: 0; }
+.act-events { list-style: none; margin: 0; padding: 4px 0 4px 22px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.act-events li { display: flex; gap: 12px; align-items: baseline; }
+.act-events li > .nums { flex: none; width: 92px; }
+.act-ev-who { flex: none; width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.act-ev-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.act-events li.k-status .act-ev-text, .act-events li.k-stage .act-ev-text { font-weight: 500; }
+@media (max-width: 700px) {
+  .act-events li { flex-wrap: wrap; gap: 2px 10px; }
+  .act-ev-who { width: auto; }
+}
+
+/* Графики: общая обвязка */
+.viz { position: relative; }
+.viz-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.viz-head h3 { margin: 0; }
+.viz-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--muted); }
+.viz-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.viz-legend i, .viz-swatch { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 2px; }
+.viz-empty { padding: 24px 0; text-align: center; }
+.viz-tip { position: absolute; z-index: 5; pointer-events: none; min-width: 150px; max-width: 300px; padding: 8px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(16, 24, 40, 0.14); font-size: 12.5px; }
+.viz-tip-title { font-weight: 600; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viz-tip-total { margin-bottom: 2px; }
+.viz-tip-row { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.viz-tip-row .muted { overflow: hidden; text-overflow: ellipsis; }
+.viz-key { flex: none; width: 12px; height: 2px; border-radius: 1px; }
+
+/* Столбцы по дням */
+.dch { display: flex; height: 220px; }
+.dch-y { position: relative; flex: none; width: 40px; font-size: 11.5px; color: var(--muted); }
+.dch-y span { position: absolute; right: 8px; transform: translateY(50%); white-space: nowrap; }
+.dch-plot { position: relative; flex: 1; min-width: 0; }
+.dch-grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--viz-grid); }
+.dch-grid.base { background: var(--viz-base); }
+.dch-cols { position: absolute; inset: 0; display: flex; }
+.dch-col { flex: 1; min-width: 0; display: flex; align-items: flex-end; justify-content: center; outline: none; border-radius: 4px 4px 0 0; }
+.dch-col.weekend { background: color-mix(in srgb, var(--muted) 4%, transparent); }
+.dch-col.hover, .dch-col:focus-visible { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.dch-stack { width: 70%; max-width: 24px; display: flex; flex-direction: column-reverse; gap: 2px; border-radius: 4px 4px 0 0; overflow: hidden; }
+.dch-stack > div { min-height: 2px; flex-basis: 0; }
+.dch-col.hover .dch-stack { filter: brightness(1.08); }
+.dch-x { display: flex; margin-left: 40px; padding-top: 6px; font-size: 11px; line-height: 1.25; color: var(--muted); }
+.dch-x span { flex: 1; min-width: 0; text-align: center; white-space: nowrap; overflow: visible; }
+.dch-x span.we { opacity: 0.7; }
+
+/* Полосы по задачам */
+.tbar { display: grid; grid-template-columns: minmax(90px, 2fr) minmax(0, 3fr); gap: 8px 12px; align-items: center; }
+.tbar-label { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tbar-track { display: flex; align-items: center; gap: 8px; min-width: 0; outline: none; padding: 3px 0; border-radius: 4px; }
+.tbar-track:hover, .tbar-track:focus-visible { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.tbar-bar { flex: 0 1 auto; display: flex; gap: 2px; height: 14px; min-width: 3px; border-radius: 0 4px 4px 0; overflow: hidden; }
+.tbar-bar > div { flex-basis: 0; min-width: 2px; }
+.tbar-val { flex: none; font-size: 12px; color: var(--text); }
