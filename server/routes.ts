@@ -9,6 +9,7 @@ import { notifyApi } from './notify.ts';
 import { notesApi } from './notes.ts';
 import { departmentsApi } from './departments.ts';
 import { activityApi } from './activity.ts';
+import { remindApi } from './reminders.ts';
 import { absentDays, addWorkdays, nextWorkday, todayYmd, workdaysBetween } from './calendar.ts';
 import {
   SCOPE_SQL, ScopeError, assertDepartmentGroup, assertEmployee, assertTaskAccess, inWorkSql, stageRoles, taskState, userDepartments,
@@ -20,6 +21,7 @@ api.use(notifyApi);
 api.use(notesApi);
 api.use(departmentsApi);
 api.use(activityApi);
+api.use(remindApi);
 
 class HttpError extends Error {
   constructor(public status: number, message: string) {
@@ -181,7 +183,11 @@ const taskCols = () => `t.*,
   (SELECT mode FROM task_notify n WHERE n.task_id = t.id AND n.user_id = :u) AS notify,
   (SELECT d.id FROM departments d WHERE d.group_id = t.group_id AND d.user_id = :u) AS department_id,
   (SELECT COUNT(*) FROM note_links l JOIN notes nn ON nn.id = l.note_id JOIN note_tabs nt ON nt.id = nn.tab_id
-     WHERE l.kind = 'task' AND l.target_id = t.id AND nt.user_id = :u) AS notes_count`;
+     WHERE l.kind = 'task' AND l.target_id = t.id AND nt.user_id = :u) AS notes_count,
+  (SELECT COUNT(*) FROM task_reminders r WHERE r.task_id = t.id
+     AND julianday(r.sent_at) > julianday(COALESCE(t.human_activity_date, t.activity_date))) AS remind_count,
+  (SELECT mode FROM task_remind tr WHERE tr.task_id = t.id) AS remind_mode,
+  (SELECT check_from FROM task_remind tr WHERE tr.task_id = t.id) AS check_from`;
 
 /** Запрос задач пользователя: :u подставляется числом (ID берётся из сессии, не из запроса) */
 function selectTasks(userId: number, where: string, ...params: unknown[]) {

@@ -76,6 +76,31 @@ export interface Task {
   department_id: number | null;
   /** Сколько заметок пользователя упоминают задачу */
   notes_count?: number;
+  /** Напоминаний в Б24 с последней живой активности */
+  remind_count?: number;
+  remind_mode?: 'auto' | 'off' | null;
+  /** YYYY-MM-DD: до этой даты движение по задаче не проверяется */
+  check_from?: string | null;
+}
+
+export type RemindStatus = 'off' | 'closed' | 'review' | 'paused' | 'later' | 'waiting' | 'absent' | 'due' | 'escalate' | 'escalated';
+export interface RemindState {
+  status: RemindStatus;
+  since: string | null;
+  idle: number;
+  sent: number;
+  lastSentAt: string | null;
+  next: { action: 'remind' | 'escalate'; on: string; num: number } | null;
+}
+export interface RemindSettings {
+  enabled: boolean;
+  firstDays: number;
+  repeatDays: number;
+  maxReminders: number;
+  sendHour: number;
+  firstText: string;
+  repeatText: string;
+  status: { lastRunAt: string | null; lastError: string | null; lastSent: number };
 }
 
 export interface Alert {
@@ -184,6 +209,7 @@ export const ALERT_TYPES: Record<string, { label: string; tone: string }> = {
   new: { label: 'Новая задача', tone: 'accent' },
   stale: { label: 'Долго на сотруднике', tone: 'warn' },
   idle: { label: 'Нет движения', tone: 'warn' },
+  escalation: { label: 'Нет ответа на напоминания', tone: 'danger' },
   deadline_soon: { label: 'Скоро срок', tone: 'warn' },
   overdue: { label: 'Просрочено', tone: 'danger' },
   absence: { label: 'Срок в отсутствие', tone: 'warn' },

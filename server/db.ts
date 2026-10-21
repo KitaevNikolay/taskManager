@@ -273,6 +273,32 @@ addCol('users', "theme TEXT NOT NULL DEFAULT 'auto'", 'theme');
 addCol('users', 'settings TEXT', 'settings');
 addCol('users', 'notify TEXT', 'notify');
 addCol('notes', 'daily_on TEXT', 'daily_on'); // заметка дня: YYYY-MM-DD
+addCol('users', 'remind TEXT', 'remind');   // JSON: настройки напоминаний в задачах
+
+// Последняя активность людей по задаче: без собственных напоминаний и действий вебхука (ACTIVITY_DATE их учитывает)
+if (!cols('tasks').includes('human_activity_date')) {
+  db.exec('ALTER TABLE tasks ADD COLUMN human_activity_date TEXT; UPDATE tasks SET human_activity_date = activity_date');
+}
+
+// Напоминания в задачах Б24: журнал отправленных комментариев и настройки задачи (общие для всех пользователей —
+// комментарий в задаче один на всех, иначе два руководителя с общим сотрудником продублируют напоминание)
+db.exec(`CREATE TABLE IF NOT EXISTS task_reminders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,                -- по чьим правилам (или кто отправил вручную)
+  kind TEXT NOT NULL,                      -- auto | manual
+  text TEXT NOT NULL,
+  message_id INTEGER,                      -- ID сообщения в чате задачи
+  sent_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_reminders ON task_reminders(task_id, sent_at);
+CREATE TABLE IF NOT EXISTS task_remind (
+  task_id INTEGER PRIMARY KEY,
+  mode TEXT NOT NULL DEFAULT 'auto',       -- auto | off
+  check_from TEXT,                         -- YYYY-MM-DD: до этой даты не проверять, отсчёт простоя — с неё
+  updated_by INTEGER,
+  updated_at TEXT
+);`);
 
 // Связи заметок: упоминания задач (#), сотрудников (@) и других заметок ([[) — пересобираются при сохранении
 db.exec(`CREATE TABLE IF NOT EXISTS note_links (

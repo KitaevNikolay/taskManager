@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { daysSince, deadlineState, departmentOf, fmtDate, type Task } from '../api';
 import { useApp } from '../App';
+import { RemindChip } from './Remind';
 
 export function Avatar({ name, icon, size = 22 }: { name: string | null; icon?: string | null; size?: number }) {
   const { meta } = useApp();
@@ -93,6 +94,7 @@ export function TaskCard({ task, showResponsible = true, showStage, showDepartme
         {task.status !== 5 && onEmp !== null && onEmp > 0 && (
           <span className="chip muted" title="Сколько дней задача на текущем ответственном">{onEmp} дн.</span>
         )}
+        <RemindChip task={task} />
         {task.depends_on.length > 0 && <span className="chip muted" title="Есть предшественники">⛓ {task.depends_on.length}</span>}
         {!!task.notes_count && <span className="chip muted" title={`Заметок, где упомянута задача: ${task.notes_count}`}>📝 {task.notes_count}</span>}
         {extra}

@@ -12,10 +12,10 @@ export interface NotifySettings {
   employees: number[];
 }
 
-export const ALL_TYPES = ['change', 'comment', 'assigned', 'new', 'overdue', 'deadline_soon', 'stale', 'idle', 'absence', 'note'];
+export const ALL_TYPES = ['change', 'comment', 'assigned', 'new', 'overdue', 'deadline_soon', 'stale', 'idle', 'escalation', 'absence', 'note'];
 const DEFAULTS: NotifySettings = {
   enabled: true,
-  types: ['change', 'comment', 'assigned', 'new', 'overdue', 'deadline_soon', 'absence', 'note'],
+  types: ['change', 'comment', 'assigned', 'new', 'overdue', 'deadline_soon', 'escalation', 'absence', 'note'],
   mode: 'all',
   employees: [],
 };
@@ -25,7 +25,7 @@ export function getNotifySettings(userId: number): NotifySettings {
   if (!raw) return DEFAULTS;
   const saved = JSON.parse(raw);
   // Типы, появившиеся после сохранения настроек, включаем по умолчанию
-  const seen: string[] = saved.seen || ALL_TYPES.filter((t) => t !== 'note');
+  const seen: string[] = saved.seen || ['change', 'comment', 'assigned', 'new', 'overdue', 'deadline_soon', 'stale', 'idle', 'absence'];
   const added = DEFAULTS.types.filter((t) => !seen.includes(t));
   return { ...DEFAULTS, ...saved, types: [...new Set([...(saved.types || DEFAULTS.types), ...added])] };
 }

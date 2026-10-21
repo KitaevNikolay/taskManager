@@ -3,6 +3,7 @@ import { batch, callResult, listTasks, TASK_SELECT, BitrixError, type B24Task, t
 import { emit } from './bus.ts';
 import { addTaskAlert, runRules } from './alerts.ts';
 import { allEmpIds, allGroups } from './scope.ts';
+import { runReminders } from './reminders.ts';
 
 export const STATUS_NAMES: Record<number, string> = {
   1: 'Новая', 2: 'Ждёт выполнения', 3: 'Выполняется', 4: 'Ждёт контроля', 5: 'Завершена', 6: 'Отложена', 7: 'Отклонена',
@@ -133,6 +134,15 @@ async function fetchDetails(ids: number[]): Promise<Map<number, Details>> {
 
 type Prev = { id: number; changed_date: string; activity_date: string; responsible_id: number; last_history_id: number } | undefined;
 
+/** Активность в момент iso — наше напоминание (комментарий вебхука сдвигает ACTIVITY_DATE, не меняя полей) */
+function isOwnReminder(taskId: number, iso: string) {
+  const at = new Date(iso).getTime();
+  return !!q.get(
+    'SELECT 1 FROM task_reminders WHERE task_id = ? AND sent_at BETWEEN ? AND ?',
+    taskId, new Date(at - 180e3).toISOString(), new Date(at + 180e3).toISOString(),
+  );
+}
+
 /** Обработка изменённых задач: запись, история, алерты */
 async function processTasks(tasks: B24Task[], { alerts }: { alerts: boolean }) {
   if (!tasks.length) return [];
@@ -162,6 +172,16 @@ async function processTasks(tasks: B24Task[], { alerts }: { alerts: boolean }) {
         JSON.stringify(d.dependsOn), lastResp?.createdDate || t.createdDate, lastStage?.createdDate || t.createdDate, maxHistoryId, id,
       );
 
+      // Живая активность: изменения не от вебхука или сообщение в чате, которое не наше напоминание
+      const fresh = prev ? d.history.filter((h) => h.id > prev.last_history_id && Number(h.user?.id) !== syncState.selfUserId) : [];
+      const commentLike = !!prev && prev.activity_date !== t.activityDate && prev.changed_date === t.changedDate && !!t.activityDate;
+      const ownReminder = commentLike && isOwnReminder(id, t.activityDate!);
+      const human = !prev ? t.activityDate
+        : fresh.length ? fresh.reduce((m, h) => (h.createdDate > m ? h.createdDate : m), fresh[0].createdDate)
+        : commentLike && !ownReminder ? t.activityDate
+        : null;
+      if (human) q.run('UPDATE tasks SET human_activity_date = MAX(COALESCE(human_activity_date, ?), ?) WHERE id = ?', human, human, id);
+
       if (!alerts) continue;
       const respId = num(t.responsibleId);
       const ref = { id, group_id: num(t.groupId), responsible_id: respId };
@@ -180,7 +200,6 @@ async function processTasks(tasks: B24Task[], { alerts }: { alerts: boolean }) {
         continue;
       }
 
-      const fresh = d.history.filter((h) => h.id > prev.last_history_id && Number(h.user?.id) !== syncState.selfUserId);
       if (fresh.length) {
         const byAuthor = new Map<string, HistoryItem[]>();
         for (const h of fresh) {
@@ -197,7 +216,7 @@ async function processTasks(tasks: B24Task[], { alerts }: { alerts: boolean }) {
             author,
           });
         }
-      } else if (prev.activity_date !== t.activityDate && prev.changed_date === t.changedDate && t.activityDate) {
+      } else if (commentLike && !ownReminder) {
         // Активность без изменений полей — сообщение/комментарий в чате задачи
         addTaskAlert(ref, { key: `comment:${id}:${t.activityDate}`, type: 'comment', title: `Новый комментарий: ${t.title}`, message: 'В чате задачи появилось новое сообщение' });
       }
@@ -290,6 +309,7 @@ async function doSync(opts: { full?: boolean }) {
     const ids = needFull ? await fullSync(initialized) : await incrementalSync();
     setMeta('lastSync', startedAt);
     runRules();
+    await runReminders(syncState.selfUserId);
     syncState.lastSyncAt = startedAt;
     syncState.lastError = null;
     if (ids.length) emit({ type: 'tasks', ids });

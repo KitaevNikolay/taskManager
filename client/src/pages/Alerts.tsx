@@ -5,7 +5,7 @@ import { useApp } from '../App';
 const FILTERS = [
   { id: '', label: 'Все' },
   { id: 'change,comment,assigned,new', label: 'Изменения и комментарии' },
-  { id: 'stale,idle', label: 'Зависшие' },
+  { id: 'stale,idle,escalation', label: 'Зависшие' },
   { id: 'overdue,deadline_soon,absence', label: 'Сроки' },
 ];
 

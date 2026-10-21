@@ -3,6 +3,7 @@ import { ALERT_TYPES, api, departmentOf, fmtDateTime, relTime, stagesOf, toYmd, 
 import { useApp } from '../App';
 import { Avatar, StageChip, StatusChip, Tags } from './TaskCard';
 import { TaskNotifyToggle } from './NotifySettings';
+import { TaskRemind } from './Remind';
 
 interface Full extends Task {
   description: string | null;
@@ -181,6 +182,8 @@ export function TaskDrawer({ taskId, onClose }: { taskId: number; onClose: () =>
                   </>
                 )}
               </section>
+
+              <TaskRemind taskId={task.id} onChange={bump} />
 
               <TaskNotes taskId={task.id} title={task.title} onClose={onClose} />
 

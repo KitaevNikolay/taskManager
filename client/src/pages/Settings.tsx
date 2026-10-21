@@ -4,6 +4,7 @@ import { useApp } from '../App';
 import { NotifySettings } from '../components/NotifySettings';
 import { ProfileSettings, UsersAdmin } from '../components/UsersSettings';
 import { DepartmentsSettings } from '../components/Departments';
+import { RemindSettingsCard } from '../components/Remind';
 
 const FIELDS = [
   { key: 'staleDays', label: 'Задача «висит» на сотруднике, дней', hint: 'Алерт, если задача на одном ответственном дольше этого срока' },
@@ -71,6 +72,7 @@ export function SettingsPage() {
         </form>
 
         <div className="stack">
+          <RemindSettingsCard />
           <NotifySettings />
           <div className="card form">
             <h3>Синхронизация с Битрикс24</h3>

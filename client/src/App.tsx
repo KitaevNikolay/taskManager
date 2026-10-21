@@ -8,6 +8,7 @@ import { AlertsPage } from './pages/Alerts';
 import { SettingsPage } from './pages/Settings';
 import { AbsencesPage } from './pages/Absences';
 import { ActivityPage } from './pages/Activity';
+import { AttentionPage } from './pages/Attention';
 // Заметки тянут редактор (TipTap) — грузим отдельным чанком
 const NotesPage = lazy(() => import('./pages/Notes').then((m) => ({ default: m.NotesPage })));
 import { TaskDrawer } from './components/TaskDrawer';
@@ -45,6 +46,7 @@ const PAGES = [
   { id: 'gantt', title: 'Гант', el: GanttPage },
   { id: 'activity', title: 'Активность', el: ActivityPage },
   { id: 'absences', title: 'Отсутствия', el: AbsencesPage },
+  { id: 'attention', title: 'Без движения', el: AttentionPage },
   { id: 'alerts', title: 'Алерты', el: AlertsPage },
   { id: 'notes', title: 'Заметки', el: NotesPage },
   { id: 'employees', title: 'Сотрудники', el: EmployeesPage },

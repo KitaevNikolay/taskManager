@@ -112,8 +112,9 @@ export function runRulesFor(userId: number) {
     if (t.responsible_since && now - new Date(t.responsible_since).getTime() > days(s.staleDays)) {
       add({ key: `stale:${t.id}:${t.responsible_id}:${t.responsible_since}`, type: 'stale', taskId: t.id, employeeId: t.emp_id, title: `Задача долго висит на сотруднике: ${t.title}`, message: `${t.responsible_name} — ${ago(t.responsible_since)} дн. (с ${fmt(t.responsible_since)})` });
     }
-    if (t.activity_date && now - new Date(t.activity_date).getTime() > days(s.idleDays) && t.status !== 6) {
-      add({ key: `idle:${t.id}:${t.activity_date}`, type: 'idle', taskId: t.id, employeeId: t.emp_id, title: `Нет движения по задаче: ${t.title}`, message: `${t.responsible_name}: последняя активность ${ago(t.activity_date)} дн. назад` });
+    const active = t.human_activity_date || t.activity_date;
+    if (active && now - new Date(active).getTime() > days(s.idleDays) && t.status !== 6) {
+      add({ key: `idle:${t.id}:${active}`, type: 'idle', taskId: t.id, employeeId: t.emp_id, title: `Нет движения по задаче: ${t.title}`, message: `${t.responsible_name}: последняя активность ${ago(active)} дн. назад` });
     }
   }
 }
