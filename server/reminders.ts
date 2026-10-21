@@ -5,7 +5,7 @@ import { q } from './db.ts';
 import { callResult } from './bitrix.ts';
 import { addAlert } from './alerts.ts';
 import { emit } from './bus.ts';
-import { absentDays, absenceOn, addWorkdays, isWeekend, isYmd, mskIso, mskParts, todayYmd, workdaysIn } from './calendar.ts';
+import { absenceOnAnyUser, absentDaysAnyUser, addWorkdays, isWeekend, isYmd, mskIso, mskParts, todayYmd, workdaysIn } from './calendar.ts';
 import { allUserIds, assertTaskAccess, stageRoles, taskState } from './scope.ts';
 
 export interface RemindSettings {
@@ -110,7 +110,7 @@ function computeState(userId: number, t: Row, s: RemindSettings, today: string, 
   const since = candidates.reduce<string | null>((m, x) => (!m || ms(x) > ms(m) ? x : m), null);
   if (!since) return base;
   const sinceYmd = mskParts(since).ymd;
-  const off = skip ?? (t.is_employee && t.responsible_id ? absentDays(userId, t.responsible_id) : new Set<string>());
+  const off = skip ?? (t.responsible_id ? absentDaysAnyUser(t.responsible_id) : new Set<string>());
   const idle = sinceYmd < today ? workdaysIn(sinceYmd, today).filter((d) => d !== sinceYmd && !off.has(d)).length : 0;
 
   const cycle = q.all<Reminder>('SELECT * FROM task_reminders WHERE task_id = ? ORDER BY sent_at', t.id).filter((r) => ms(r.sent_at) > ms(since));
@@ -131,7 +131,7 @@ function computeState(userId: number, t: Row, s: RemindSettings, today: string, 
   }
   if (sinceYmd > today) return { ...st, status: 'later' };
   if (st.next.on > today) return { ...st, status: 'waiting' };
-  if (t.is_employee && t.responsible_id && absenceOn(userId, t.responsible_id, today)) return { ...st, status: 'absent' };
+  if (t.responsible_id && absenceOnAnyUser(t.responsible_id, today)) return { ...st, status: 'absent' };
   return { ...st, status: st.next.action === 'remind' ? 'due' : 'escalate' };
 }
 
@@ -174,7 +174,7 @@ export async function runReminders(selfUserId: number) {
     const absences = new Map<number, Set<string>>();
     for (const t of rows(uid, 't.status NOT IN (4, 5, 6, 7) AND t.responsible_id IN (SELECT id FROM employees WHERE user_id = ?)', uid)) {
       if (handled.has(t.id) || t.responsible_id === selfUserId) continue;
-      if (!absences.has(t.responsible_id!)) absences.set(t.responsible_id!, absentDays(uid, t.responsible_id!));
+      if (!absences.has(t.responsible_id!)) absences.set(t.responsible_id!, absentDaysAnyUser(t.responsible_id!));
       const st = computeState(uid, t, s, today, roles, absences.get(t.responsible_id!));
       if (st.status === 'escalate') {
         const last = q.get<{ id: number }>('SELECT id FROM task_reminders WHERE task_id = ? ORDER BY sent_at DESC LIMIT 1', t.id)!;
@@ -227,7 +227,7 @@ export function remindList(u: number, today = todayYmd()) {
   const roles = stageRoles();
   const absences = new Map<number, Set<string>>();
   const items = rows(u, 't.status NOT IN (5, 7) AND t.responsible_id IN (SELECT id FROM employees WHERE user_id = ?)', u).map((t) => {
-    if (!absences.has(t.responsible_id!)) absences.set(t.responsible_id!, absentDays(u, t.responsible_id!));
+    if (!absences.has(t.responsible_id!)) absences.set(t.responsible_id!, absentDaysAnyUser(t.responsible_id!));
     const { is_employee: _, ...task } = t;
     return { task, state: computeState(u, t, s, today, roles, absences.get(t.responsible_id!)) };
   });

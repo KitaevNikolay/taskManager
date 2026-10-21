@@ -64,6 +64,19 @@ export function absenceOn(userId: number, empId: number, ymd: string): Absence |
   return q.get<Absence>('SELECT * FROM absences WHERE user_id = ? AND employee_id = ? AND date_from <= ? AND date_to >= ? LIMIT 1', userId, empId, ymd, ymd) || null;
 }
 
+// Отсутствие — факт о человеке: для писем самому сотруднику (напоминания в Б24) учитываем записи всех руководителей,
+// иначе руководитель, не внёсший чужой отпуск, напомнит сотруднику в отпуске.
+
+/** Дни отсутствия сотрудника по записям всех руководителей */
+export function absentDaysAnyUser(empId: number): Set<string> {
+  return absentDays(0, empId, q.all<Absence>('SELECT * FROM absences WHERE employee_id = ? ORDER BY date_from', empId));
+}
+
+/** Отсутствие сотрудника на дату по записям всех руководителей (или null) */
+export function absenceOnAnyUser(empId: number, ymd: string): Absence | null {
+  return q.get<Absence>('SELECT * FROM absences WHERE employee_id = ? AND date_from <= ? AND date_to >= ? LIMIT 1', empId, ymd, ymd) || null;
+}
+
 const isOff = (d: string, skip?: Set<string>) => isWeekend(d) || !!skip?.has(d);
 
 /** Ближайший рабочий день начиная с ymd (сам день, если рабочий) */
