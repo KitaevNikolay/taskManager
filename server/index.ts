@@ -6,6 +6,7 @@ import { q } from './db.ts';
 import { api, HttpError, ScopeError } from './routes.ts';
 import { BitrixError } from './bitrix.ts';
 import { startSyncLoop } from './sync.ts';
+import { startDashboardLoop } from './dashboard.ts';
 
 const PORT = Number(process.env.PORT || 3001);
 
@@ -52,4 +53,5 @@ app.listen(PORT, HOST, () => {
   }
   if (!mailConfigured()) console.log('SMTP не настроен — восстановление пароля: npm run reset-password -- <логин>');
   startSyncLoop();
+  startDashboardLoop();
 });

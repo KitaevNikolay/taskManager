@@ -275,6 +275,19 @@ addCol('users', 'notify TEXT', 'notify');
 addCol('notes', 'daily_on TEXT', 'daily_on'); // заметка дня: YYYY-MM-DD
 addCol('users', 'remind TEXT', 'remind');   // JSON: настройки напоминаний в задачах
 addCol('departments', 'lead_id INTEGER', 'lead_id'); // руководитель проекта (сотрудник из employees)
+addCol('employees', 'kanban_views INTEGER NOT NULL DEFAULT 0', 'kanban_views'); // частота открытия канбана сотрудника
+addCol('employees', 'kanban_last_viewed_at TEXT', 'kanban_last_viewed_at');
+
+// Почасовые снимки дашборда (today / yesterday / week) — отдаются мгновенно без тяжёлого опроса Б24
+db.exec(`CREATE TABLE IF NOT EXISTS dashboard_snapshots (
+  user_id INTEGER NOT NULL,
+  period TEXT NOT NULL,
+  date_from TEXT NOT NULL,
+  date_to TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, period)
+);`);
 
 // Последняя активность людей по задаче: без собственных напоминаний и действий вебхука (ACTIVITY_DATE их учитывает)
 if (!cols('tasks').includes('human_activity_date')) {

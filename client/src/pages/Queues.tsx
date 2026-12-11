@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext, DragOverlay, PointerSensor, closestCenter, pointerWithin, useDroppable, useSensor, useSensors,
   type CollisionDetection, type DragEndEvent, type DragOverEvent, type DragStartEvent,
@@ -10,8 +10,9 @@ import { useApp } from '../App';
 import { Avatar, TaskCard } from '../components/TaskCard';
 import { SearchSelect, type SearchOption } from '../components/SearchSelect';
 import { TaskBoard } from './Kanban';
+import { GanttPage } from './Gantt';
 import { AbsenceBadge } from '../components/AbsenceBadge';
-import { DistributeView, LoadView, teamOf } from './QueuesLoad';
+import { LoadView, teamOf } from './QueuesLoad';
 
 export interface Queue { employee: Employee; tasks: Task[] }
 
@@ -36,23 +37,25 @@ const readProject = (): number | null => {
   }
 };
 
-type Mode = 'load' | 'distribute' | 'columns';
+type Mode = 'load' | 'columns' | 'gantt';
 const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: 'load', label: 'Нагрузка', hint: 'Строка на сотрудника: загрузка, текущая задача, проблемы' },
-  { id: 'distribute', label: 'Распределение', hint: 'Раздать задачи из буфера или без исполнителя' },
   { id: 'columns', label: 'Колонки', hint: 'Очередь каждого сотрудника колонкой' },
+  { id: 'gantt', label: 'Гант', hint: 'Диаграмма Ганта: сроки, план и зависимости задач' },
 ];
+const parseMode = (m: string | null): Mode | null => (m === 'load' || m === 'columns' || m === 'gantt' ? m : null);
 const savedMode = (): Mode => {
+  const fromHash = parseMode(hashParam('mode'));
+  if (fromHash) return fromHash;
   try {
-    const m = localStorage.getItem('queues-mode');
-    return m === 'distribute' || m === 'columns' ? m : 'load';
+    return parseMode(localStorage.getItem('queues-mode')) || 'load';
   } catch {
     return 'load';
   }
 };
 
 export function QueuesPage() {
-  const { employees, meta, version, toast } = useApp();
+  const { employees, reloadEmployees, meta, version, toast } = useApp();
   const [selected, setSelected] = useState<number | null>(readEmployeeFromHash);
   const [groupId, setGroupId] = useState<number | null>(null);
   const [mode, setModeState] = useState<Mode>(savedMode);
@@ -103,10 +106,24 @@ export function QueuesPage() {
       } else {
         setProject(readProject());
       }
+      const nextMode = parseMode(hashParam('mode'));
+      if (nextMode) setModeState(nextMode);
     };
     window.addEventListener('hashchange', h);
     return () => window.removeEventListener('hashchange', h);
   }, []);
+
+  // Учёт просмотров канбана сотрудника — для формирования топ-10 частых в правой панели
+  const lastTrackedEmpRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!selected) {
+      lastTrackedEmpRef.current = null;
+      return;
+    }
+    if (lastTrackedEmpRef.current === selected) return;
+    lastTrackedEmpRef.current = selected;
+    api.post(`/employees/${selected}/kanban-view`).then(() => reloadEmployees()).catch(() => null);
+  }, [selected, reloadEmployees]);
 
   const load = () =>
     api
@@ -182,9 +199,15 @@ export function QueuesPage() {
       <div className="page page-wide">
         <div className="row queue-back">
           <button className="btn ghost sm" onClick={() => select(null)}>← Все очереди</button>
-          <select value={emp.id} onChange={(e) => select(Number(e.target.value))}>
-            {employees.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
+          <SearchSelect
+            value={String(emp.id)}
+            options={employeeKanbanOptions}
+            onChange={(v) => v && select(Number(v))}
+            placeholder="Выберите сотрудника…"
+            searchPlaceholder="Поиск сотрудника…"
+            ariaLabel="Выбрать сотрудника"
+            title="Переключиться на канбан другого сотрудника"
+          />
         </div>
         <TaskBoard
           employeeId={emp.id}
@@ -205,7 +228,7 @@ export function QueuesPage() {
           {MODES.map((m) => <button key={m.id} className={mode === m.id ? 'active' : ''} title={m.hint} onClick={() => setMode(m.id)}>{m.label}</button>)}
         </div>
         <div className="toolbar">
-          {showProjectSelect && (
+          {mode !== 'gantt' && showProjectSelect && (
             <SearchSelect
               value={project !== null ? String(project) : ''}
               options={projectSelectOptions}
@@ -217,7 +240,7 @@ export function QueuesPage() {
               title="Показать очередь по проекту: только задачи этого проекта"
             />
           )}
-          {project !== null && (
+          {mode !== 'gantt' && project !== null && (
             <span className="chip accent" title="Очередь показана только по этому проекту">
               {projectLabel(project)}
             </span>
@@ -233,7 +256,9 @@ export function QueuesPage() {
           />
         </div>
       </div>
-      {!queues ? (
+      {mode === 'gantt' ? (
+        <GanttPage embedded />
+      ) : !queues ? (
         <div className="muted">Загрузка…</div>
       ) : queues.length === 0 ? (
         <div className="card muted">Нет сотрудников. <a href="#/employees">Добавить →</a></div>
@@ -244,13 +269,11 @@ export function QueuesPage() {
           project={project}
           onOpen={select}
           reload={load}
-          onDistributeProject={(groupId) => {
-            pickProject(groupId);
-            setMode('distribute');
+          onOpenProjectColumns={(gid) => {
+            pickProject(gid);
+            setMode('columns');
           }}
         />
-      ) : mode === 'distribute' ? (
-        <DistributeView queues={queues} norm={norm} reload={load} project={project} />
       ) : (
         <AllQueues onOpen={select} queues={queues} setQueues={setQueues} project={project} />
       )}

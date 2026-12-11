@@ -54,6 +54,8 @@ export interface Employee {
   overdue_count?: number;
   in_progress_count?: number;
   notes_count?: number;
+  kanban_views?: number;
+  kanban_last_viewed_at?: string | null;
 }
 
 export type AbsenceType = 'vacation' | 'dayoff' | 'sick';
@@ -327,6 +329,18 @@ export interface ActivityReport {
   daily: Record<number, Record<string, number>>;
   totals: Record<number, ActCounters & { tasks: number }>;
   tasks: ActTask[];
+}
+
+export type DashboardPeriod = 'today' | 'yesterday' | 'week';
+export interface DashboardResponse {
+  period: DashboardPeriod;
+  from: string;
+  to: string;
+  updatedAt: string | null;
+  refreshing: boolean;
+  stale: boolean;
+  nextRefreshMin: number;
+  report: ActivityReport | null;
 }
 
 /** Длительность: «7 ч 30 мин», «45 мин» */

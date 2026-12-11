@@ -14,7 +14,8 @@ const MAX_DAYS = 93;
 
 type Kind = 'time' | 'status' | 'stage' | 'new' | 'other';
 export interface ActEvent { at: string; emp: number; kind: Kind; text: string; seconds?: number }
-interface Counters { seconds: number; entries: number; status: number; stage: number; other: number }
+export interface ActCounters { seconds: number; entries: number; status: number; stage: number; other: number }
+type Counters = ActCounters;
 export interface ActTask {
   id: number;
   title: string;

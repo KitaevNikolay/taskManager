@@ -1,11 +1,11 @@
-// Очереди для большой команды: «Нагрузка» (строка на сотрудника) и «Распределение» (задачи → люди).
+// Очереди для большой команды: «Нагрузка» (строка на сотрудника).
 import { useEffect, useMemo, useState } from 'react';
 import {
-  DndContext, DragOverlay, PointerSensor, closestCenter, pointerWithin, useDraggable, useDroppable, useSensor, useSensors,
-  type DragEndEvent, type DragStartEvent,
+  DndContext, PointerSensor, closestCenter, useSensor, useSensors,
+  type DragEndEvent,
 } from '@dnd-kit/core';
 import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
-import { api, deadlineState, departmentOf, fmtDate, fmtYmdShort, stagesOf, type Employee, type Meta, type Task } from '../api';
+import { api, type Employee, type Meta, type Task } from '../api';
 import { useApp } from '../App';
 import { Avatar } from '../components/TaskCard';
 import { AbsenceBadge } from '../components/AbsenceBadge';
@@ -80,14 +80,14 @@ export function LoadView({
   project = null,
   onOpen,
   reload,
-  onDistributeProject,
+  onOpenProjectColumns,
 }: {
   queues: Queue[];
   norm: number;
   project?: number | null;
   onOpen: (id: number) => void;
   reload: () => void;
-  onDistributeProject?: (groupId: number) => void;
+  onOpenProjectColumns?: (groupId: number) => void;
 }) {
   const { meta, toast, bump, openTask } = useApp();
   const [search, setSearch] = useState('');
@@ -221,16 +221,16 @@ export function LoadView({
                     <span><b className={g.overdue ? 'danger-text' : ''}>{g.overdue}</b> просрочено</span>
                     <span><b className={g.idleEmployees ? 'warn-text' : ''}>{g.idleEmployees}</b> простаивают</span>
                   </div>
-                  {onDistributeProject && (
+                  {onOpenProjectColumns && (
                     <button
                       type="button"
                       className="btn ghost xs proj-dist-btn"
                       onClick={(ev) => {
                         ev.stopPropagation();
-                        onDistributeProject(g.groupId);
+                        onOpenProjectColumns(g.groupId);
                       }}
                     >
-                      Распределить в этом проекте →
+                      Открыть в колонках →
                     </button>
                   )}
                 </div>
@@ -409,219 +409,3 @@ function InlineQueue({ queue, project, onChanged }: { queue: Queue; project: num
   );
 }
 
-// ---------- Распределение ----------
-const FREE = 'free';
-
-export function DistributeView({ queues, norm, reload, project }: { queues: Queue[]; norm: number; reload: () => void; project?: number | null }) {
-  const { meta, toast, bump, openTask } = useApp();
-  const buffers = queues.filter((q) => q.employee.is_buffer);
-  const [source, setSource] = useState<string>(() => (buffers[0] ? String(buffers[0].employee.id) : FREE));
-  const [freeTasks, setFreeTasks] = useState<Task[] | null>(null);
-  const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [search, setSearch] = useState('');
-  const [targetSort, setTargetSort] = useState<'free' | 'name' | 'team'>('free');
-  const [targetSearch, setTargetSearch] = useState('');
-  const [dragged, setDragged] = useState<Task | null>(null);
-  const [confirm, setConfirm] = useState<{ ids: number[]; emp: Employee } | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const leadId =
-    project !== null && project !== undefined && project > 0
-      ? meta?.departments.find((d) => d.group_id === project)?.lead_id ?? null
-      : null;
-
-  useEffect(() => {
-    if (source !== FREE) return;
-    api
-      .get<Task[]>('/tasks?scope=departments')
-      .then((ts) =>
-        setFreeTasks(
-          ts.filter((t) => {
-            if (t.is_employee || t.status === 5 || t.status === 7) return false;
-            if (project === null || project === undefined) return true;
-            if (project === 0) return !t.group_id;
-            return t.group_id === project;
-          }),
-        ),
-      )
-      .catch((e) => toast(e.message, 'error'));
-  }, [source, queues, toast, project]);
-  useEffect(() => setSelected(new Set()), [source]);
-
-  const sourceTasks = source === FREE ? freeTasks || [] : queues.find((q) => String(q.employee.id) === source)?.tasks || [];
-  const list = sourceTasks.filter((t) => !search || `${t.id} ${t.title} ${(t.tags || []).join(' ')}`.toLowerCase().includes(search.toLowerCase()));
-
-  const targets = queues
-    .filter((q) => String(q.employee.id) !== source)
-    .filter((q) => !targetSearch || q.employee.name.toLowerCase().includes(targetSearch.toLowerCase()))
-    .map((q) => ({ q, s: queueStats(meta, q, norm) }))
-    .sort((a, b) => {
-      if (leadId !== null) {
-        const aLead = a.q.employee.id === leadId ? 0 : 1;
-        const bLead = b.q.employee.id === leadId ? 0 : 1;
-        if (aLead !== bLead) return aLead - bLead;
-      }
-      if (targetSort === 'name') return a.q.employee.name.localeCompare(b.q.employee.name);
-      if (targetSort === 'team') return teamOf(a.q.employee).localeCompare(teamOf(b.q.employee)) || a.s.open - b.s.open;
-      // Сначала свободные: отсутствующие — в конец
-      return Number(a.s.absent) - Number(b.s.absent) || a.s.open - b.s.open;
-    });
-
-  const assign = async (ids: number[], emp: Employee, force = false) => {
-    if (!ids.length) return;
-    if (emp.absence_now && !force) return setConfirm({ ids, emp });
-    setConfirm(null);
-    setBusy(true);
-    let ok = 0;
-    const errors: string[] = [];
-    for (const id of ids) {
-      try {
-        await api.post(`/tasks/${id}/responsible`, { responsibleId: emp.id });
-        ok++;
-      } catch (e: any) {
-        errors.push(`#${id}: ${e.message}`);
-      }
-    }
-    setBusy(false);
-    setSelected(new Set());
-    if (errors.length) toast(`Назначено ${ok} из ${ids.length}. Ошибки:\n${errors.join('\n')}`, 'error');
-    else toast(ok === 1 ? `#${ids[0]} → ${emp.name}` : `${ok} задач → ${emp.name}`, 'ok');
-    bump();
-    reload();
-  };
-
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
-  const onDragStart = (e: DragStartEvent) => setDragged(sourceTasks.find((t) => t.id === e.active.id) || null);
-  const onDragEnd = (e: DragEndEvent) => {
-    setDragged(null);
-    const over = e.over?.id ? String(e.over.id) : '';
-    if (!over.startsWith('emp:')) return;
-    const emp = queues.find((q) => q.employee.id === Number(over.slice(4)))?.employee;
-    if (!emp) return;
-    const id = Number(e.active.id);
-    // Тащим отмеченную задачу — переносим все отмеченные
-    const ids = selected.has(id) ? [...selected] : [id];
-    void assign(ids, emp);
-  };
-
-  const allChecked = list.length > 0 && list.every((t) => selected.has(t.id));
-  const sourceName = (v: string) => (v === FREE ? 'Задачи отделов без исполнителя из ваших сотрудников' : queues.find((q) => String(q.employee.id) === v)?.employee.name);
-
-  return (
-    <DndContext sensors={sensors} collisionDetection={pointerWithin} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragged(null)}>
-      <div className={`distribute ${busy ? 'busy' : ''}`}>
-        <section className="card dist-source">
-          <div className="dist-head">
-            <select value={source} onChange={(e) => setSource(e.target.value)} title={sourceName(source)}>
-              {buffers.map((q) => <option key={q.employee.id} value={q.employee.id}>Буфер: {q.employee.name} ({q.tasks.length})</option>)}
-              <option value={FREE}>Без исполнителя из ваших сотрудников{freeTasks ? ` (${freeTasks.length})` : ''}</option>
-              <optgroup label="Очередь сотрудника">
-                {queues.filter((q) => !q.employee.is_buffer).map((q) => <option key={q.employee.id} value={q.employee.id}>{q.employee.name} ({q.tasks.length})</option>)}
-              </optgroup>
-            </select>
-            <input className="search" placeholder="Поиск: название, ID, тег" value={search} onChange={(e) => setSearch(e.target.value)} />
-          </div>
-          <div className="dist-bulk">
-            <label className="check">
-              <input type="checkbox" checked={allChecked} onChange={() => setSelected(allChecked ? new Set() : new Set(list.map((t) => t.id)))} />
-              {selected.size ? `Выбрано: ${selected.size}` : 'Выбрать все'}
-            </label>
-            {selected.size > 0 && <span className="muted small">— перетащите на сотрудника или нажмите «Назначить» справа</span>}
-          </div>
-          <div className="dist-list">
-            {source === FREE && !freeTasks && <div className="muted small">Загрузка…</div>}
-            {list.length === 0 && (source !== FREE || freeTasks) && <div className="muted small center">Нет задач</div>}
-            {list.map((t) => (
-              <DistTask key={t.id} task={t} meta={meta} checked={selected.has(t.id)} onCheck={() => { const n = new Set(selected); n.has(t.id) ? n.delete(t.id) : n.add(t.id); setSelected(n); }} onOpen={() => openTask(t.id)} />
-            ))}
-          </div>
-        </section>
-
-        <section className="card dist-targets">
-          <div className="dist-head">
-            <input className="search" placeholder="Найти сотрудника" value={targetSearch} onChange={(e) => setTargetSearch(e.target.value)} />
-            <select value={targetSort} onChange={(e) => setTargetSort(e.target.value as typeof targetSort)}>
-              <option value="free">Сначала свободные</option>
-              <option value="team">По командам</option>
-              <option value="name">По имени</option>
-            </select>
-          </div>
-          {confirm && (
-            <div className="form-hint dist-confirm">
-              {confirm.emp.name} отсутствует до {fmtYmdShort(confirm.emp.absence_now!.date_to)}. Всё равно назначить {confirm.ids.length === 1 ? `#${confirm.ids[0]}` : `${confirm.ids.length} задач`}?
-              <button className="btn xs primary" onClick={() => assign(confirm.ids, confirm.emp, true)}>Назначить</button>
-              <button className="btn xs ghost" onClick={() => setConfirm(null)}>Отмена</button>
-            </div>
-          )}
-          <div className="dist-target-list">
-            {targets.map(({ q, s }) => (
-              <DistTarget
-                key={q.employee.id}
-                q={q}
-                s={s}
-                norm={norm}
-                totalOpen={project !== null && project !== undefined ? (q.employee.open_count ?? s.open) : undefined}
-                isLead={leadId !== null && q.employee.id === leadId}
-                selectedCount={selected.size}
-                onAssign={() => assign([...selected], q.employee)}
-              />
-            ))}
-          </div>
-        </section>
-      </div>
-      <DragOverlay dropAnimation={null}>
-        {dragged && (
-          <div className="dist-task dragging">
-            #{dragged.id} {dragged.title}
-            {selected.has(dragged.id) && selected.size > 1 && <span className="chip accent">+{selected.size - 1}</span>}
-          </div>
-        )}
-      </DragOverlay>
-    </DndContext>
-  );
-}
-
-function DistTask({ task: t, meta, checked, onCheck, onOpen }: { task: Task; meta: Meta | null; checked: boolean; onCheck: () => void; onOpen: () => void }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: t.id });
-  const dep = departmentOf(meta, t);
-  const stage = stagesOf(meta, t.group_id).find((s) => s.id === t.stage_id);
-  const dl = deadlineState(t);
-  return (
-    <div ref={setNodeRef} className={`dist-task ${checked ? 'checked' : ''}`} style={{ opacity: isDragging ? 0.4 : 1, ['--dep' as string]: dep?.color }} {...attributes} {...listeners}>
-      <input type="checkbox" checked={checked} onChange={onCheck} onPointerDown={(e) => e.stopPropagation()} />
-      <div className="dist-task-main">
-        <button className="link" onPointerDown={(e) => e.stopPropagation()} onClick={onOpen}>#{t.id} {t.title}</button>
-        <div className="dist-task-meta">
-          {dep && <span className="chip dep-chip">{dep.title}</span>}
-          {stage && <span className="chip muted">{stage.title}</span>}
-          {t.deadline && <span className={`chip ${dl === 'overdue' ? 'danger' : dl === 'soon' ? 'warn' : 'muted'}`}>⏱ {fmtDate(t.deadline)}</span>}
-          {(t.time_estimate || 0) > 0 && <span className="chip muted">{Math.round(t.time_estimate! / 3600)} ч</span>}
-          {!t.is_employee && t.responsible_name && <span className="muted small">сейчас: {t.responsible_name}</span>}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function DistTarget({ q, s, norm, totalOpen, isLead, selectedCount, onAssign }: { q: Queue; s: QueueStats; norm: number; totalOpen?: number; isLead?: boolean; selectedCount: number; onAssign: () => void }) {
-  const { setNodeRef, isOver } = useDroppable({ id: `emp:${q.employee.id}` });
-  const e = q.employee;
-  return (
-    <div ref={setNodeRef} className={`dist-target ${isOver ? 'over' : ''} ${s.absent ? 'absent' : ''}`}>
-      <Avatar name={e.name} icon={e.photo} size={28} />
-      <div className="dist-target-main">
-        <div className="emp-name">
-          {e.name}
-          {isLead && <span className="chip accent lead-chip" title="Руководитель этого проекта">РП</span>}
-          {!!e.is_buffer && <span className="chip warn buffer-chip">буфер</span>}
-          <AbsenceBadge employee={e} compact />
-        </div>
-        <div className="dist-target-sub">
-          <LoadBar stats={s} norm={norm} totalOpen={totalOpen} />
-          <span className="muted small">{s.working.length} в раб.{s.overdue ? ` · ${s.overdue} просроч.` : ''}</span>
-        </div>
-      </div>
-      {selectedCount > 0 && <button className="btn sm" onClick={onAssign}>Назначить{selectedCount > 1 ? ` (${selectedCount})` : ''}</button>}
-    </div>
-  );
-}

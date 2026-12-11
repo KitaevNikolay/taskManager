@@ -3,12 +3,13 @@ import { q, getSettings, saveSettings, getGlobalSettings, saveGlobalSettings } f
 import { call, callResult, BitrixError, PORTAL_URL } from './bitrix.ts';
 import { runSync, refreshTask, forgetTask, publicSyncState, syncState, STATUS_NAMES } from './sync.ts';
 import { runRulesFor } from './alerts.ts';
-import { bus } from './bus.ts';
+import { bus, emit } from './bus.ts';
 import { absencesApi, absenceInfo, createDayoffGrant, dayoffStats } from './absences.ts';
 import { notifyApi } from './notify.ts';
 import { notesApi } from './notes.ts';
 import { departmentsApi } from './departments.ts';
 import { activityApi } from './activity.ts';
+import { dashboardApi } from './dashboard.ts';
 import { remindApi } from './reminders.ts';
 import { absentDays, addWorkdays, nextWorkday, todayYmd, workdaysBetween } from './calendar.ts';
 import {
@@ -21,6 +22,7 @@ api.use(notifyApi);
 api.use(notesApi);
 api.use(departmentsApi);
 api.use(activityApi);
+api.use(dashboardApi);
 api.use(remindApi);
 
 class HttpError extends Error {
@@ -156,6 +158,17 @@ api.post('/employees/:id/dayoffs', (req, res) => {
   }
   q.run('UPDATE employees SET dayoff_granted = dayoff_granted + ? WHERE user_id = ? AND id = ?', delta, u, id);
   res.json(dayoffStats(u, id));
+});
+
+/** Учёт просмотров канбана конкретного сотрудника (для топ-10 в боковой панели) */
+api.post('/employees/:id/kanban-view', (req, res) => {
+  const id = int(req.params.id);
+  const u = uid(req);
+  assertEmployee(u, id);
+  const now = new Date().toISOString();
+  q.run('UPDATE employees SET kanban_views = COALESCE(kanban_views, 0) + 1, kanban_last_viewed_at = ? WHERE user_id = ? AND id = ?', now, u, id);
+  const row = q.get<{ kanban_views: number; kanban_last_viewed_at: string }>('SELECT kanban_views, kanban_last_viewed_at FROM employees WHERE user_id = ? AND id = ?', u, id)!;
+  res.json({ ok: true, ...row });
 });
 
 /** Порядок сотрудников на экране */
@@ -305,14 +318,21 @@ async function done(req: Request, res: Response, id: number) {
 
 api.post('/tasks/:id/stage', async (req, res) => {
   const id = int(req.params.id);
-  assertTaskAccess(uid(req), id);
+  const u = uid(req);
+  assertTaskAccess(u, id);
   const stageId = int(req.body?.stageId, 'stageId');
   const task = q.get<{ group_id: number }>('SELECT group_id FROM tasks WHERE id = ?', id);
   if (!q.get('SELECT 1 FROM stages WHERE id = ? AND entity_id = ?', stageId, task?.group_id ?? -1)) {
     throw new HttpError(400, 'Стадия не из канбана группы этой задачи');
   }
   await callResult('task.stages.movetask', { id, stageId });
-  await done(req, res, id);
+  // Сразу фиксируем новую стадию локально (1 запрос в Б24 вместо 4), чтобы массовые переносы карточек не копились в очереди
+  const now = new Date().toISOString();
+  q.run('UPDATE tasks SET stage_id = ?, stage_since = ?, synced_at = ? WHERE id = ?', stageId, now, now, id);
+  q.run('UPDATE alerts SET read_at = ? WHERE task_id = ? AND user_id = ? AND read_at IS NULL AND type IN (?, ?)', now, id, u, 'overdue', 'deadline_soon');
+  runRulesFor(u);
+  emit({ type: 'tasks', ids: [id] });
+  res.json(selectTasks(u, 't.id = ?', id)[0]);
 });
 
 api.post('/tasks/:id/responsible', async (req, res) => {
@@ -323,7 +343,16 @@ api.post('/tasks/:id/responsible', async (req, res) => {
   const current = q.get<{ responsible_id: number }>('SELECT responsible_id FROM tasks WHERE id = ?', id)?.responsible_id;
   if (responsibleId !== current) assertEmployee(u, responsibleId); // назначать можно только своих сотрудников
   await callResult('tasks.task.update', { taskId: id, fields: { RESPONSIBLE_ID: responsibleId } });
-  await done(req, res, id);
+  const now = new Date().toISOString();
+  const emp = q.get<{ name: string; photo: string | null }>('SELECT name, photo FROM employees WHERE user_id = ? AND id = ?', u, responsibleId);
+  q.run(
+    'UPDATE tasks SET responsible_id = ?, responsible_name = COALESCE(?, responsible_name), responsible_icon = COALESCE(?, responsible_icon), responsible_since = ?, synced_at = ? WHERE id = ?',
+    responsibleId, emp?.name ?? null, emp?.photo ?? null, now, now, id,
+  );
+  q.run('UPDATE alerts SET read_at = ? WHERE task_id = ? AND user_id = ? AND read_at IS NULL AND type IN (?, ?)', now, id, u, 'overdue', 'deadline_soon');
+  runRulesFor(u);
+  emit({ type: 'tasks', ids: [id] });
+  res.json(selectTasks(u, 't.id = ?', id)[0]);
 });
 
 const STATUS_ACTIONS: Record<string, string> = {
@@ -701,6 +730,7 @@ api.get('/events', (req: Request, res: Response) => {
   res.write(': ok\n\n');
   const onEvent = (e: any) => {
     if (e?.type === 'alert' && e.alert?.user_id !== u) return; // чужие алерты не отправляем
+    if (e?.type === 'dashboard' && e.userId !== u) return;
     res.write(`data: ${JSON.stringify(e)}\n\n`);
   };
   bus.on('event', onEvent);
