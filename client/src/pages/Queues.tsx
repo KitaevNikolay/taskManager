@@ -5,7 +5,7 @@ import {
 } from '@dnd-kit/core';
 import { SortableContext, arrayMove, rectSortingStrategy, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { api, departmentOf, fmtDate, taskState, toYmd, type Employee, type Task } from '../api';
+import { api, departmentOf, fmtDate, taskState, toYmd, type Employee, type QueueProject, type Task } from '../api';
 import { useApp } from '../App';
 import { Avatar, TaskCard } from '../components/TaskCard';
 import { TaskBoard } from './Kanban';
@@ -57,8 +57,9 @@ export function QueuesPage() {
   const [mode, setModeState] = useState<Mode>(savedMode);
   const [queues, setQueues] = useState<Queue[] | null>(null);
   const [norm, setNorm] = useState(8);
-  /** Проект (группа Б24): null — все проекты */
+  /** Проект (группа Б24): null — все проекты, 0 — без проекта */
   const [project, setProject] = useState<number | null>(readProject);
+  const [queueProjects, setQueueProjects] = useState<QueueProject[]>([]);
   const boardGroup = groupId ?? meta?.departments[0]?.group_id ?? null;
 
   const setMode = (m: Mode) => {
@@ -112,16 +113,31 @@ export function QueuesPage() {
       .then(setQueues)
       .catch((e) => toast(e.message, 'error'));
   useEffect(() => void load(), [version, project]); // eslint-disable-line
+  useEffect(() => {
+    let cancelled = false;
+    api.get<QueueProject[]>('/queues/projects').then((list) => { if (!cancelled) setQueueProjects(list); }).catch(() => null);
+    return () => { cancelled = true; };
+  }, [version, meta]);
   useEffect(() => void api.get<{ loadNorm: number }>('/settings').then((s) => setNorm(s.loadNorm || 8)), []);
+
+  const connectedProjects = useMemo(
+    () => (queueProjects.length
+      ? queueProjects.filter((p) => p.connected)
+      : (meta?.departments || []).map((d) => ({ group_id: d.group_id, title: d.title, color: d.color, connected: true, open_count: d.open_count ?? 0 }))),
+    [queueProjects, meta],
+  );
+  const externalProjects = useMemo(() => queueProjects.filter((p) => !p.connected), [queueProjects]);
+  const allProjectOptions = useMemo(() => [...connectedProjects, ...externalProjects], [connectedProjects, externalProjects]);
 
   const projectLabel = (id: number) =>
     id === 0
       ? 'Без проекта'
-      : meta?.departments.find((d) => d.group_id === id)?.title
+      : allProjectOptions.find((p) => p.group_id === id)?.title
+        || meta?.departments.find((d) => d.group_id === id)?.title
         || queues?.flatMap((q) => q.tasks).find((t) => t.group_id === id)?.group_name
         || `Проект #${id}`;
   const showProjectSelect = Boolean(
-    meta?.departments.length || project !== null || queues?.some((q) => q.tasks.length > 0),
+    allProjectOptions.length || project !== null || queues?.some((q) => q.tasks.length > 0),
   );
 
   const emp = employees.find((e) => e.id === selected);
@@ -160,8 +176,31 @@ export function QueuesPage() {
               title="Показать очередь по проекту: только задачи этого проекта"
             >
               <option value="">Все проекты</option>
-              {meta?.departments.map((d) => <option key={d.id} value={d.group_id}>{d.title}</option>)}
-              {project !== null && project > 0 && !meta?.departments.some((d) => d.group_id === project) && (
+              {connectedProjects.length > 0 && externalProjects.length > 0 ? (
+                <>
+                  <optgroup label="Отделы">
+                    {connectedProjects.map((p) => (
+                      <option key={p.group_id} value={p.group_id}>
+                        {p.title}{p.open_count ? ` (${p.open_count})` : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label="Проекты из задач">
+                    {externalProjects.map((p) => (
+                      <option key={p.group_id} value={p.group_id}>
+                        {p.title} ({p.open_count})
+                      </option>
+                    ))}
+                  </optgroup>
+                </>
+              ) : (
+                allProjectOptions.map((p) => (
+                  <option key={p.group_id} value={p.group_id}>
+                    {p.title}{p.open_count ? ` (${p.open_count})` : ''}
+                  </option>
+                ))
+              )}
+              {project !== null && project > 0 && !allProjectOptions.some((p) => p.group_id === project) && (
                 <option value={project}>{projectLabel(project)}</option>
               )}
               <option value="0">Без проекта</option>
@@ -340,23 +379,33 @@ function AllQueues({ onOpen, queues, setQueues, project }: { onOpen: (id: number
       </div>
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={reset}>
         <SortableContext items={shown.map((x) => COL + x.employee.id)} strategy={rectSortingStrategy}>
-          {grouped.map((g) => (
-            <div key={g.team || 'all'} className="queue-group">
-              {g.team && <div className="load-group-title">{g.team} <span className="muted">· {g.items.length}</span></div>}
-              <div className="queues">
-                {g.items.map((qu) => (
-                  <QueueColumn
-                    key={qu.employee.id}
-                    queue={qu}
-                    isTarget={!!activeTask && overEmp === qu.employee.id && activeTask.responsible_id !== qu.employee.id}
-                    onPlan={() => setPlanFor(qu)}
-                    onPick={() => setPickFor(qu)}
-                    onOpen={() => onOpen(qu.employee.id)}
-                  />
-                ))}
+          {grouped.map((g) => {
+            const groupTasks = g.items.reduce((n, q) => n + q.tasks.length, 0);
+            return (
+              <div key={g.team || 'all'} className={`queue-group ${g.team ? 'queue-track' : ''}`}>
+                {g.team && (
+                  <div className="queue-track-head">
+                    <span className="queue-track-title">{g.team}</span>
+                    <span className="queue-track-meta muted small nums">
+                      {g.items.length} чел. · {groupTasks} задач
+                    </span>
+                  </div>
+                )}
+                <div className="queues">
+                  {g.items.map((qu) => (
+                    <QueueColumn
+                      key={qu.employee.id}
+                      queue={qu}
+                      isTarget={!!activeTask && overEmp === qu.employee.id && activeTask.responsible_id !== qu.employee.id}
+                      onPlan={() => setPlanFor(qu)}
+                      onPick={() => setPickFor(qu)}
+                      onOpen={() => onOpen(qu.employee.id)}
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </SortableContext>
         <DragOverlay dropAnimation={null}>
           {activeTask && <TaskCard task={activeTask} className="dragging" showResponsible={false} showStage />}

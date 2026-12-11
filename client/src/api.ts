@@ -170,6 +170,14 @@ export interface Department {
   stages_count?: number;
 }
 
+export interface QueueProject {
+  group_id: number;
+  title: string;
+  color: string | null;
+  connected: boolean;
+  open_count: number;
+}
+
 export interface Meta {
   portalUrl: string;
   selfUserId: number;

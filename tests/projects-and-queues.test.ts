@@ -518,3 +518,35 @@ test('PUT /queues/:empId?project=<groupId> places new task at index 0 while pres
     .map((r) => r.task_id);
   assert.deepEqual(saved, [4001, 4007, 4002, 4003, 4004]);
 });
+
+test('GET /queues/projects returns connected departments plus non-connected B24 groups from open tasks scoped to user', async () => {
+  const { q } = dbMod;
+  // User 2 gets an employee and an external B24 group task that must not leak to User 1
+  q.run('INSERT OR IGNORE INTO employees(user_id, id, name, sort_order) VALUES(2, 230, ?, 1)', 'Чужой Сотрудник');
+  q.run('INSERT OR IGNORE INTO employees(user_id, id, name, sort_order) VALUES(1, 133, ?, 33)', 'Свой Сотрудник');
+  q.run('INSERT OR IGNORE INTO departments(user_id, group_id, title, color, sort_order) VALUES(1, 910, ?, ?, 1)', 'Подключённый Отдел', '#2f6fed');
+
+  const now = new Date().toISOString();
+  q.run('INSERT INTO tasks(id, title, status, group_id, group_name, responsible_id, synced_at) VALUES(?,?,?,?,?,?,?)', 5001, 'Dept task', 2, 910, 'Подключённый Отдел', 133, now);
+  q.run('INSERT INTO tasks(id, title, status, group_id, group_name, responsible_id, synced_at) VALUES(?,?,?,?,?,?,?)', 5002, 'Ext task 1', 2, 911, 'РММ Отчетность', 133, now);
+  q.run('INSERT INTO tasks(id, title, status, group_id, group_name, responsible_id, synced_at) VALUES(?,?,?,?,?,?,?)', 5003, 'Ext task 2', 2, 911, 'РММ Отчетность', 133, now);
+  q.run('INSERT INTO tasks(id, title, status, group_id, group_name, responsible_id, synced_at) VALUES(?,?,?,?,?,?,?)', 5004, 'Ext closed', 5, 912, 'Закрытая Группа', 133, now);
+  q.run('INSERT INTO tasks(id, title, status, group_id, group_name, responsible_id, synced_at) VALUES(?,?,?,?,?,?,?)', 5005, 'Tenant2 task', 2, 913, 'Чужая Группа', 230, now);
+
+  const res = await apiReq<any[]>('GET', '/queues/projects', undefined, 1);
+  assert.equal(res.status, 200);
+  const byGroup = new Map(res.data.map((p) => [p.group_id, p]));
+  assert.equal(byGroup.get(910)?.connected, true);
+  assert.equal(byGroup.get(910)?.title, 'Подключённый Отдел');
+  assert.equal(byGroup.get(910)?.open_count, 1);
+  assert.equal(byGroup.get(911)?.connected, false);
+  assert.equal(byGroup.get(911)?.title, 'РММ Отчетность');
+  assert.equal(byGroup.get(911)?.open_count, 2);
+  // Closed-only group and other tenant's group must not appear
+  assert.equal(byGroup.has(912), false);
+  assert.equal(byGroup.has(913), false);
+  // Connected departments come before non-connected task groups
+  const idxConnected = res.data.findIndex((p) => p.group_id === 910);
+  const idxExternal = res.data.findIndex((p) => p.group_id === 911);
+  assert.ok(idxConnected >= 0 && idxExternal > idxConnected);
+});

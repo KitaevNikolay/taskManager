@@ -492,6 +492,36 @@ api.get('/queues', (req, res) => {
   })));
 });
 
+/** Все проекты для селектора очередей: подключённые отделы + прочие группы Б24, встречающиеся в открытых задачах сотрудников */
+api.get('/queues/projects', (req, res) => {
+  const u = uid(req);
+  const connected = q.all<{ group_id: number; title: string; color: string; open_count: number }>(
+    `SELECT d.group_id, d.title, d.color,
+       (SELECT COUNT(*) FROM tasks t
+         WHERE t.group_id = d.group_id AND t.status NOT IN (5,7)
+           AND t.responsible_id IN (SELECT id FROM employees WHERE user_id = ?)) AS open_count
+     FROM departments d
+     WHERE d.user_id = ?
+     ORDER BY d.sort_order, d.id`,
+    u, u,
+  );
+  const external = q.all<{ group_id: number; title: string; open_count: number }>(
+    `SELECT t.group_id, COALESCE(NULLIF(MAX(t.group_name), ''), 'Проект #' || t.group_id) AS title, COUNT(*) AS open_count
+     FROM tasks t
+     WHERE t.responsible_id IN (SELECT id FROM employees WHERE user_id = ?)
+       AND t.status NOT IN (5,7)
+       AND COALESCE(t.group_id, 0) > 0
+       AND t.group_id NOT IN (SELECT group_id FROM departments WHERE user_id = ?)
+     GROUP BY t.group_id
+     ORDER BY open_count DESC, title COLLATE NOCASE ASC`,
+    u, u,
+  );
+  res.json([
+    ...connected.map((d) => ({ ...d, connected: true })),
+    ...external.map((g) => ({ ...g, color: null as string | null, connected: false })),
+  ]);
+});
+
 api.put('/queues/:empId', (req, res) => {
   const empId = int(req.params.empId);
   const u = uid(req);
