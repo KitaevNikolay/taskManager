@@ -420,9 +420,34 @@ function HourlyChart({
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const tip = useTip(wrap);
+  const [hover, setHover] = useState<number | null>(null);
   const maxSec = Math.max(...buckets.map((b) => b.totalSeconds), 0);
   const { top, ticks } = niceTicks(maxSec / 3600, 4);
   const topSec = top * 3600;
+
+  const onCol = (el: HTMLElement, b: HourlyBucket) => {
+    setHover(b.hour);
+    tip.show(el, (
+      <>
+        <div className="viz-tip-title">{b.label} — {String(b.hour + 1).padStart(2, '0')}:00 МСК</div>
+        {b.totalSeconds > 0 ? (
+          <>
+            <div className="viz-tip-total"><b>{fmtDuration(b.totalSeconds)}</b></div>
+            {b.byEmp.map((r) => (
+              <div key={r.empId} className="viz-tip-row">
+                <span className="viz-key" style={{ background: colorOf(r.empId) }} />
+                <b>{fmtDuration(r.seconds)}</b>
+                <span className="muted">{nameOf(r.empId)}</span>
+              </div>
+            ))}
+          </>
+        ) : (
+          <div className="muted">Время не учтено</div>
+        )}
+      </>
+    ));
+  };
+  const leave = () => { setHover(null); tip.hide(); };
 
   return (
     <section className="card dash-chart-card">
@@ -432,52 +457,44 @@ function HourlyChart({
       {maxSec === 0 ? (
         <div className="muted small dash-chart-empty">За этот день пока нет записей времени</div>
       ) : (
-        <div className="viz-chart dash-vchart" ref={wrap}>
-          <div className="viz-y">
-            {[...ticks].reverse().map((v) => <span key={v}>{v ? `${v} ч` : '0'}</span>)}
-          </div>
-          <div className="viz-plot">
-            <div className="viz-grid">
-              {ticks.map((v) => <i key={v} style={{ bottom: `${(v / top) * 100}%` }} />)}
+        <div className="viz" ref={wrap} onPointerLeave={leave}>
+          <div className="dch">
+            <div className="dch-y nums">
+              {ticks.map((v) => (
+                <span key={v} style={{ bottom: `${(v / top) * 100}%` }}>{v} ч</span>
+              ))}
             </div>
-            <div className="viz-bars">
-              {buckets.map((b) => (
-                <div
-                  key={b.hour}
-                  className="viz-col"
-                  onMouseEnter={(ev) => {
-                    if (!b.totalSeconds) return;
-                    tip.show(ev.currentTarget, (
-                      <>
-                        <div className="viz-tip-title">{b.label} — {String(b.hour + 1).padStart(2, '0')}:00 МСК</div>
-                        <div className="viz-tip-total"><b>{fmtDuration(b.totalSeconds)}</b></div>
-                        {b.byEmp.map((r) => (
-                          <div key={r.empId} className="viz-tip-row">
-                            <span className="viz-key" style={{ background: colorOf(r.empId) }} />
-                            <b>{fmtDuration(r.seconds)}</b>
-                            <span className="muted">{nameOf(r.empId)}</span>
-                          </div>
-                        ))}
-                      </>
-                    ));
-                  }}
-                  onMouseLeave={tip.hide}
-                >
-                  <div className="viz-bar-area">
+            <div className="dch-plot">
+              {ticks.map((v) => (
+                <div key={v} className={`dch-grid ${v === 0 ? 'base' : ''}`} style={{ bottom: `${(v / top) * 100}%` }} />
+              ))}
+              <div className="dch-cols">
+                {buckets.map((b) => (
+                  <div
+                    key={b.hour}
+                    className={`dch-col ${hover === b.hour ? 'hover' : ''}`}
+                    tabIndex={0}
+                    aria-label={`${b.label}: ${b.totalSeconds ? fmtDuration(b.totalSeconds) : 'время не учтено'}`}
+                    onPointerEnter={(ev) => onCol(ev.currentTarget, b)}
+                    onFocus={(ev) => onCol(ev.currentTarget, b)}
+                    onBlur={leave}
+                  >
                     {b.totalSeconds > 0 && (
-                      <div className="viz-stack" style={{ height: `${Math.max(4, (b.totalSeconds / topSec) * 100)}%` }}>
+                      <div className="dch-stack" style={{ height: `${Math.max(4, (b.totalSeconds / topSec) * 100)}%` }}>
                         {b.byEmp.map((r) => (
-                          <span key={r.empId} style={{ flexGrow: r.seconds, background: colorOf(r.empId) }} />
+                          <div key={r.empId} style={{ flexGrow: r.seconds, background: colorOf(r.empId) }} />
                         ))}
                       </div>
                     )}
                   </div>
-                  <div className="viz-x">
-                    <b>{String(b.hour).padStart(2, '0')}</b>
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
+          </div>
+          <div className="dch-x nums">
+            {buckets.map((b) => (
+              <span key={b.hour}>{String(b.hour).padStart(2, '0')}</span>
+            ))}
           </div>
           {tip.node}
         </div>
@@ -495,6 +512,7 @@ function WeekDailyChart({
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   const tip = useTip(wrap);
+  const [hover, setHover] = useState<string | null>(null);
   const cols = report.days.map((day) => {
     const byEmp = report.employees
       .map((empId) => ({ empId, seconds: report.daily[empId]?.[day] || 0 }))
@@ -507,6 +525,30 @@ function WeekDailyChart({
   const { top, ticks } = niceTicks(maxSec / 3600, 4);
   const topSec = top * 3600;
 
+  const onCol = (el: HTMLElement, c: (typeof cols)[number]) => {
+    setHover(c.day);
+    tip.show(el, (
+      <>
+        <div className="viz-tip-title">{weekday(c.day)}, {fmtYmd(c.day)}</div>
+        {c.totalSeconds > 0 ? (
+          <>
+            <div className="viz-tip-total"><b>{fmtDuration(c.totalSeconds)}</b></div>
+            {c.byEmp.map((r) => (
+              <div key={r.empId} className="viz-tip-row">
+                <span className="viz-key" style={{ background: colorOf(r.empId) }} />
+                <b>{fmtDuration(r.seconds)}</b>
+                <span className="muted">{nameOf(r.empId)}</span>
+              </div>
+            ))}
+          </>
+        ) : (
+          <div className="muted">Время не учтено</div>
+        )}
+      </>
+    ));
+  };
+  const leave = () => { setHover(null); tip.hide(); };
+
   return (
     <section className="card dash-chart-card">
       <div className="dash-chart-head">
@@ -515,53 +557,46 @@ function WeekDailyChart({
       {maxSec === 0 ? (
         <div className="muted small dash-chart-empty">На этой неделе время ещё не списывалось</div>
       ) : (
-        <div className="viz-chart dash-vchart" ref={wrap}>
-          <div className="viz-y">
-            {[...ticks].reverse().map((v) => <span key={v}>{v ? `${v} ч` : '0'}</span>)}
-          </div>
-          <div className="viz-plot">
-            <div className="viz-grid">
-              {ticks.map((v) => <i key={v} style={{ bottom: `${(v / top) * 100}%` }} />)}
+        <div className="viz" ref={wrap} onPointerLeave={leave}>
+          <div className="dch">
+            <div className="dch-y nums">
+              {ticks.map((v) => (
+                <span key={v} style={{ bottom: `${(v / top) * 100}%` }}>{v} ч</span>
+              ))}
             </div>
-            <div className="viz-bars">
-              {cols.map((c) => (
-                <div
-                  key={c.day}
-                  className={`viz-col ${isWeekend(c.day) ? 'we' : ''}`}
-                  onMouseEnter={(ev) => {
-                    if (!c.totalSeconds) return;
-                    tip.show(ev.currentTarget, (
-                      <>
-                        <div className="viz-tip-title">{weekday(c.day)}, {fmtYmd(c.day)}</div>
-                        <div className="viz-tip-total"><b>{fmtDuration(c.totalSeconds)}</b></div>
-                        {c.byEmp.map((r) => (
-                          <div key={r.empId} className="viz-tip-row">
-                            <span className="viz-key" style={{ background: colorOf(r.empId) }} />
-                            <b>{fmtDuration(r.seconds)}</b>
-                            <span className="muted">{nameOf(r.empId)}</span>
-                          </div>
-                        ))}
-                      </>
-                    ));
-                  }}
-                  onMouseLeave={tip.hide}
-                >
-                  <div className="viz-bar-area">
+            <div className="dch-plot">
+              {ticks.map((v) => (
+                <div key={v} className={`dch-grid ${v === 0 ? 'base' : ''}`} style={{ bottom: `${(v / top) * 100}%` }} />
+              ))}
+              <div className="dch-cols">
+                {cols.map((c) => (
+                  <div
+                    key={c.day}
+                    className={`dch-col ${isWeekend(c.day) ? 'weekend' : ''} ${hover === c.day ? 'hover' : ''}`}
+                    tabIndex={0}
+                    aria-label={`${weekday(c.day)}, ${fmtYmd(c.day)}: ${c.totalSeconds ? fmtDuration(c.totalSeconds) : 'время не учтено'}`}
+                    onPointerEnter={(ev) => onCol(ev.currentTarget, c)}
+                    onFocus={(ev) => onCol(ev.currentTarget, c)}
+                    onBlur={leave}
+                  >
                     {c.totalSeconds > 0 && (
-                      <div className="viz-stack" style={{ height: `${Math.max(4, (c.totalSeconds / topSec) * 100)}%` }}>
+                      <div className="dch-stack" style={{ height: `${Math.max(4, (c.totalSeconds / topSec) * 100)}%` }}>
                         {c.byEmp.map((r) => (
-                          <span key={r.empId} style={{ flexGrow: r.seconds, background: colorOf(r.empId) }} />
+                          <div key={r.empId} style={{ flexGrow: r.seconds, background: colorOf(r.empId) }} />
                         ))}
                       </div>
                     )}
                   </div>
-                  <div className="viz-x">
-                    <b>{weekday(c.day)}</b>
-                    <span>{fmtYmdShort(c.day)}</span>
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
+          </div>
+          <div className="dch-x">
+            {cols.map((c) => (
+              <span key={c.day} className={isWeekend(c.day) ? 'we' : ''}>
+                {weekday(c.day)}<br />{fmtYmdShort(c.day)}
+              </span>
+            ))}
           </div>
           {tip.node}
         </div>
