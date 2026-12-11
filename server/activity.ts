@@ -19,6 +19,7 @@ export interface ActTask {
   id: number;
   title: string;
   status: string;
+  groupId: number | null;
   group: string | null;
   url: string;
   /** Есть в локальной базе и в области пользователя — можно открыть карточку */
@@ -140,10 +141,12 @@ export async function buildReport(userId: number, empIds: number[], from: string
     if (!t) {
       const b = info.get(id);
       const g = b?.group && !Array.isArray(b.group) ? b.group : null;
+      const rawG = Number(b?.groupId) || Number(g?.id) || 0;
       t = {
         id,
         title: b?.title || `Задача #${id}`,
         status: b ? STATUS_NAMES[Number(b.status)] || String(b.status) : '—',
+        groupId: rawG > 0 ? rawG : null,
         group: g?.name ?? null,
         url: `${PORTAL_URL}/company/personal/user/${b?.responsibleId || 0}/tasks/task/view/${id}/`,
         local: taskInScope(userId, id),

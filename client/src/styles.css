@@ -771,19 +771,29 @@ button.load-task { display: block; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1000px) { .act-charts { grid-template-columns: minmax(0, 1fr); } }
 .act-table-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; }
 .act-table-head h3 { margin: 0; }
+.act-table-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.act-proj-row { cursor: pointer; background: var(--surface-2); user-select: none; }
+.act-proj-row:hover td { background: var(--info-soft); }
+.act-proj-row td { border-top: 1px solid var(--border); }
+.act-proj-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.act-proj-title { font-weight: 600; }
 .act-row { cursor: pointer; }
 .act-row:hover td, .act-row.open td { background: var(--surface-2); }
 .act-tasks td:first-child { min-width: 280px; }
 .act-tasks td.nums { white-space: nowrap; }
 .act-task { display: flex; gap: 8px; align-items: flex-start; }
 .act-task .load-caret { margin-top: 3px; }
+.act-task-meta { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.act-task-proj { display: inline-flex; align-items: center; gap: 4px; }
 .act-who { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13px; }
 .act-who > span, .act-ev-who { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .act-events-row > td { background: var(--surface-2); padding-top: 0; }
 .act-events { list-style: none; margin: 0; padding: 4px 0 4px 22px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .act-events li { display: flex; gap: 12px; align-items: baseline; }
 .act-events li > .nums { flex: none; width: 92px; }
-.act-ev-who { flex: none; width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.act-ev-who { flex: none; width: 190px; overflow: hidden; }
+.act-ev-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.act-ev-who .lead-chip { flex: none; }
 .act-ev-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .act-events li.k-status .act-ev-text, .act-events li.k-stage .act-ev-text { font-weight: 500; }
 @media (max-width: 700px) {

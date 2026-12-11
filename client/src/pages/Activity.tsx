@@ -3,10 +3,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   addDays, api, fmtDateTime, fmtDuration, fmtYmd, fmtYmdShort, isWeekend, toYmd,
-  type ActKind, type ActTask, type ActivityReport, type Employee,
+  type ActKind, type ActTask, type ActivityReport, type Department, type Employee,
 } from '../api';
 import { useApp } from '../App';
+import { DepartmentDot } from '../components/Departments';
 import { Avatar } from '../components/TaskCard';
+import { groupActivityByProject, projectReportView, resolveTaskProject } from './activityProjects';
 
 type Preset = 'lastWeek' | 'week' | 'lastMonth' | 'month' | 'custom';
 const PRESETS: { id: Preset; label: string }[] = [
@@ -33,6 +35,13 @@ function presetRange(p: Preset): [string, string] {
 const WD = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 const weekday = (ymd: string) => WD[new Date(ymd + 'T00:00:00Z').getUTCDay()];
 const hours = (sec: number) => Math.round((sec / 3600) * 100) / 100;
+function ruTasks(n: number) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return `${n} задача`;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return `${n} задачи`;
+  return `${n} задач`;
+}
 
 const KIND_LABEL: Record<ActKind, string> = { time: 'Учёт времени', status: 'Статус', stage: 'Стадия', new: 'Создание', other: 'Изменение' };
 
@@ -198,15 +207,28 @@ function Counts({ c }: { c: { status: number; stage: number; other: number } }) 
   return <><td className="nums">{z(c.status)}</td><td className="nums">{z(c.stage)}</td><td className="nums">{z(c.other)}</td></>;
 }
 
-async function exportXlsx(r: ActivityReport, name: (id: number) => string) {
+async function exportXlsx(r: ActivityReport, name: (id: number) => string, departments: Department[]) {
   const { default: writeExcelFile } = await import('write-excel-file/browser');
   const head = (cols: string[]) => cols.map((v) => ({ value: v, fontWeight: 'bold' as const, backgroundColor: '#E8F0FE' }));
   const num = (v: number) => ({ value: v, type: Number });
-  const tasks = r.tasks.flatMap((t) =>
-    Object.entries(t.perEmp).map(([e, c]) => [
-      num(t.id), t.title, t.group || '', t.status, name(Number(e)), num(hours(c.seconds)), num(c.entries), num(c.status), num(c.stage), num(c.other),
-    ]),
-  );
+  const projects = groupActivityByProject(r.tasks, departments).map((g) => [
+    g.title,
+    g.leadName || '',
+    num(g.tasks.length),
+    num(Object.keys(g.perEmp).length),
+    num(hours(g.seconds)),
+    num(g.entries),
+    num(g.status),
+    num(g.stage),
+    num(g.other),
+  ]);
+  const tasks = r.tasks.flatMap((t) => {
+    const proj = resolveTaskProject(t, departments);
+    return Object.entries(t.perEmp).map(([e, c]) => [
+      num(t.id), t.title, proj.title, proj.leadName || '', t.status, name(Number(e)),
+      num(hours(c.seconds)), num(c.entries), num(c.status), num(c.stage), num(c.other),
+    ]);
+  });
   const events = r.tasks
     .flatMap((t) => t.events.map((ev) => ({ t, ev })))
     .sort((a, b) => Date.parse(a.ev.at) - Date.parse(b.ev.at))
@@ -214,9 +236,15 @@ async function exportXlsx(r: ActivityReport, name: (id: number) => string) {
   const days = r.days.map((d) => [fmtYmd(d), ...r.employees.map((e) => num(hours(r.daily[e]?.[d] || 0))), num(hours(r.employees.reduce((s, e) => s + (r.daily[e]?.[d] || 0), 0)))]);
   await writeExcelFile([
     {
-      data: [head(['ID', 'Задача', 'Группа', 'Статус', 'Сотрудник', 'Часы', 'Записей времени', 'Смен статуса', 'Смен стадии', 'Прочих изменений']), ...tasks] as any,
+      data: [head(['Проект', 'Руководитель', 'Задач', 'Участников', 'Часы', 'Записей времени', 'Смен статуса', 'Смен стадии', 'Прочих изменений']), ...projects] as any,
+      sheet: 'По проектам',
+      columns: [{ width: 26 }, { width: 24 }, { width: 8 }, { width: 12 }, { width: 8 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }],
+      stickyRowsCount: 1,
+    },
+    {
+      data: [head(['ID', 'Задача', 'Проект', 'Руководитель проекта', 'Статус', 'Сотрудник', 'Часы', 'Записей времени', 'Смен статуса', 'Смен стадии', 'Прочих изменений']), ...tasks] as any,
       sheet: 'Задачи',
-      columns: [{ width: 9 }, { width: 60 }, { width: 22 }, { width: 16 }, { width: 28 }, { width: 8 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }],
+      columns: [{ width: 9 }, { width: 60 }, { width: 24 }, { width: 24 }, { width: 16 }, { width: 28 }, { width: 8 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }],
       stickyRowsCount: 1,
     },
     {
@@ -235,20 +263,25 @@ async function exportXlsx(r: ActivityReport, name: (id: number) => string) {
 }
 
 type TimeFilter = 'all' | 'with' | 'without';
+type ViewMode = 'tasks' | 'projects';
 
 export function ActivityPage() {
-  const { employees, openTask, toast } = useApp();
+  const { employees, meta, openTask, toast } = useApp();
   const [preset, setPreset] = useState<Preset>('lastWeek');
   const [range, setRange] = useState<[string, string]>(() => presetRange('lastWeek'));
   const [emp, setEmp] = useState<number | null>(() => Number(new URLSearchParams(location.hash.split('?')[1] || '').get('employee')) || null);
+  const [projectFilter, setProjectFilter] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<ViewMode>('tasks');
   const [data, setData] = useState<ActivityReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<Set<number>>(new Set());
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
   const [timeFilter, setTimeFilter] = useState<TimeFilter>('all');
   const reqId = useRef(0);
   const [from, to] = range;
   const valid = !!from && !!to && from <= to;
+  const departments = meta?.departments || [];
 
   const load = (refresh = false) => {
     if (!valid) return;
@@ -257,7 +290,13 @@ export function ActivityPage() {
     setError('');
     api
       .get<ActivityReport>(`/activity?from=${from}&to=${to}${emp ? `&employee=${emp}` : ''}${refresh ? '&refresh=1' : ''}`)
-      .then((r) => { if (id === reqId.current) { setData(r); setOpen(new Set()); } })
+      .then((r) => {
+        if (id === reqId.current) {
+          setData(r);
+          setOpen(new Set());
+          setCollapsedProjects(new Set());
+        }
+      })
       .catch((e) => { if (id === reqId.current) setError(e.message); })
       .finally(() => { if (id === reqId.current) setLoading(false); });
   };
@@ -268,16 +307,39 @@ export function ActivityPage() {
     if (p !== 'custom') setRange(presetRange(p));
   };
 
+  const allProjectGroups = useMemo(
+    () => (data ? groupActivityByProject(data.tasks, departments) : []),
+    [data, departments],
+  );
+  const effectiveProjectFilter =
+    projectFilter !== 'all' && data && !allProjectGroups.some((g) => g.key === projectFilter) ? 'all' : projectFilter;
+  useEffect(() => {
+    if (data && projectFilter !== 'all' && !allProjectGroups.some((g) => g.key === projectFilter)) {
+      setProjectFilter('all');
+    }
+  }, [data, allProjectGroups, projectFilter]);
+
+  const viewData = useMemo(
+    () => (data ? projectReportView(data, effectiveProjectFilter) : null),
+    [data, effectiveProjectFilter],
+  );
+
   const byId = useMemo(() => new Map(employees.map((e, i) => [e.id, { e, i }])), [employees]);
   const name = (id: number) => byId.get(id)?.e.name || `#${id}`;
   const color = (id: number) => {
     const i = byId.get(id)?.i ?? -1;
     return i >= 0 && i < SLOTS ? `var(--s${i + 1})` : 'var(--s-other)';
   };
+  const leadBadge = (id: number) => {
+    const deps = byId.get(id)?.e.lead_departments;
+    if (!deps?.length) return null;
+    const titles = deps.map((d) => d.title).join(', ');
+    return <span className="chip accent lead-chip" title={`Руководитель проекта: ${titles}`}>РП</span>;
+  };
   // Порядок как в списке сотрудников — тот же, что у цветов
   const emps = useMemo(
-    () => (data ? [...data.employees].sort((a, b) => (byId.get(a)?.i ?? 999) - (byId.get(b)?.i ?? 999)) : []),
-    [data, byId],
+    () => (viewData ? [...viewData.employees].sort((a, b) => (byId.get(a)?.i ?? 999) - (byId.get(b)?.i ?? 999)) : []),
+    [viewData, byId],
   );
   const series: Series = { emps, color, name };
   const many = emps.length > 1;
@@ -285,7 +347,7 @@ export function ActivityPage() {
   const sum = useMemo(() => {
     const s = { seconds: 0, status: 0, stage: 0, other: 0 };
     for (const e of emps) {
-      const t = data?.totals[e];
+      const t = viewData?.totals[e];
       if (!t) continue;
       s.seconds += t.seconds;
       s.status += t.status;
@@ -293,13 +355,91 @@ export function ActivityPage() {
       s.other += t.other;
     }
     return s;
-  }, [data, emps]);
-  const tasks = data?.tasks || [];
+  }, [viewData, emps]);
+  const tasks = viewData?.tasks || [];
   const noTime = tasks.filter((t) => !t.seconds).length;
   const shownTasks = tasks.filter((t) => (timeFilter === 'with' ? t.seconds > 0 : timeFilter === 'without' ? !t.seconds : true));
+  const projectGroups = useMemo(
+    () => (viewMode === 'projects' ? groupActivityByProject(shownTasks, departments) : []),
+    [viewMode, shownTasks, departments],
+  );
 
   const openCard = (t: ActTask) => (t.local ? openTask(t.id) : window.open(t.url, '_blank', 'noreferrer'));
   const toggle = (id: number) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const toggleProject = (key: string) =>
+    setCollapsedProjects((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
+
+  const renderTaskRow = (t: ActTask) => {
+    const c = Object.values(t.perEmp).reduce(
+      (s, x) => ({ status: s.status + x.status, stage: s.stage + x.stage, other: s.other + x.other }),
+      { status: 0, stage: 0, other: 0 },
+    );
+    const isOpen = open.has(t.id);
+    const proj = resolveTaskProject(t, departments);
+    return (
+      <Fragment key={t.id}>
+        <tr className={`act-row ${isOpen ? 'open' : ''}`} onClick={() => toggle(t.id)}>
+          <td>
+            <div className="act-task">
+              <span className="load-caret">{isOpen ? '▾' : '▸'}</span>
+              <div>
+                <button className="link" onClick={(ev) => { ev.stopPropagation(); openCard(t); }} title={t.local ? 'Открыть карточку' : 'Открыть в Битрикс24'}>
+                  <span className="muted">#{t.id}</span> {t.title}
+                </button>
+                <div className="muted small act-task-meta">
+                  <span>{t.status}</span>
+                  {proj.key !== 'none' && (
+                    <span className="act-task-proj">
+                      · {proj.color && <DepartmentDot color={proj.color} size={7} />} {proj.title}
+                    </span>
+                  )}
+                  <span>· <a href={t.url} target="_blank" rel="noreferrer" onClick={(ev) => ev.stopPropagation()}>Б24 ↗</a></span>
+                </div>
+              </div>
+            </div>
+          </td>
+          {many && (
+            <td>
+              <span className="act-who">
+                {emps.filter((e) => t.perEmp[e]).map((e) => (
+                  <span key={e} title={name(e)}>
+                    <i className="viz-swatch" style={{ background: color(e) }} />
+                    {name(e).split(' ')[0]}
+                  </span>
+                ))}
+              </span>
+            </td>
+          )}
+          <td className="nums">{t.seconds ? <b>{fmtDuration(t.seconds)}</b> : <span className="chip warn" title="Изменения были, а время не учтено">не учтено</span>}</td>
+          <Counts c={c} />
+          <td className="muted nums">{fmtDateTime(t.lastAt)}</td>
+        </tr>
+        {isOpen && (
+          <tr className="act-events-row">
+            <td colSpan={many ? 7 : 6}>
+              <ul className="act-events">
+                {t.events.map((ev, i) => (
+                  <li key={i} className={`k-${ev.kind}`}>
+                    <span className="muted nums">{fmtDateTime(ev.at)}</span>
+                    {many && (
+                      <span className="act-ev-who">
+                        <i className="viz-swatch" style={{ background: color(ev.emp) }} />
+                        <span className="act-ev-name">{name(ev.emp)}</span>
+                        {leadBadge(ev.emp)}
+                      </span>
+                    )}
+                    <span className="act-ev-text">
+                      {ev.kind === 'time' ? <><b>⏱ {fmtDuration(ev.seconds || 0)}</b>{ev.text && <span className="muted"> — {ev.text}</span>}</> : ev.text}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </td>
+          </tr>
+        )}
+      </Fragment>
+    );
+  };
 
   return (
     <div className="page page-wide">
@@ -325,11 +465,19 @@ export function ActivityPage() {
           <option value="">Все сотрудники</option>
           {employees.map((e: Employee) => <option key={e.id} value={e.id}>{e.name}</option>)}
         </select>
+        {data && (
+          <select value={effectiveProjectFilter} onChange={(e) => setProjectFilter(e.target.value)} aria-label="Фильтр по проекту">
+            <option value="all">Все проекты</option>
+            {allProjectGroups.map((g) => (
+              <option key={g.key} value={g.key}>{g.title} ({g.tasks.length})</option>
+            ))}
+          </select>
+        )}
         <span className="act-filters-right">
           {loading && <span className="muted small">Собираю данные из Битрикс24…</span>}
           {data && !loading && <span className="muted small" title="Отчёт кешируется: прошедший период — на 30 мин, текущий — на 3 мин">данные на {fmtDateTime(data.generatedAt)}</span>}
           <button className="btn sm" onClick={() => load(true)} disabled={loading || !valid}>Обновить</button>
-          <button className="btn sm" disabled={!data || loading} onClick={() => data && exportXlsx({ ...data, employees: emps }, name).catch((e) => toast(e.message, 'error'))}>XLSX</button>
+          <button className="btn sm" disabled={!viewData || loading} onClick={() => viewData && exportXlsx({ ...viewData, employees: emps }, name, departments).catch((e) => toast(e.message, 'error'))}>XLSX</button>
         </span>
       </div>
 
@@ -337,7 +485,7 @@ export function ActivityPage() {
       {error && <div className="card danger-text">{error}</div>}
       {!employees.length && <div className="card muted">Добавьте сотрудников на странице «Сотрудники» — отчёт строится по ним</div>}
 
-      {data && (
+      {viewData && (
         <div className={`act-body ${loading ? 'stale' : ''}`}>
           <div className="act-stats">
             <div className="card act-stat"><span>Учтено времени</span><b>{fmtDuration(sum.seconds)}</b></div>
@@ -350,11 +498,11 @@ export function ActivityPage() {
           <div className="act-charts">
             <div className="card">
               <div className="viz-head"><h3>Часы по дням</h3><Legend {...series} /></div>
-              <DayChart key={data.generatedAt} days={data.days} daily={data.daily} {...series} />
+              <DayChart key={`${viewData.generatedAt}:${effectiveProjectFilter}`} days={viewData.days} daily={viewData.daily} {...series} />
             </div>
             <div className="card">
               <div className="viz-head"><h3>Больше всего времени</h3></div>
-              <TopTasks key={data.generatedAt} tasks={tasks} {...series} onOpen={openCard} />
+              <TopTasks key={`${viewData.generatedAt}:${effectiveProjectFilter}`} tasks={tasks} {...series} onOpen={openCard} />
             </div>
           </div>
 
@@ -366,10 +514,17 @@ export function ActivityPage() {
                 </thead>
                 <tbody>
                   {emps.map((e) => {
-                    const t = data.totals[e];
+                    const t = viewData.totals[e];
                     return (
                       <tr key={e}>
-                        <td><span className="who"><i className="viz-swatch" style={{ background: color(e) }} /><Avatar name={name(e)} icon={byId.get(e)?.e.photo} size={22} /> {name(e)}</span></td>
+                        <td>
+                          <span className="who">
+                            <i className="viz-swatch" style={{ background: color(e) }} />
+                            <Avatar name={name(e)} icon={byId.get(e)?.e.photo} size={22} />
+                            <span>{name(e)}</span>
+                            {leadBadge(e)}
+                          </span>
+                        </td>
                         <td className="nums">{t.seconds ? <b>{fmtDuration(t.seconds)}</b> : <span className="muted">—</span>}</td>
                         <td className="nums">{t.tasks || <span className="muted">—</span>}</td>
                         <td className="nums">{t.entries || <span className="muted">—</span>}</td>
@@ -386,10 +541,16 @@ export function ActivityPage() {
           <div className="card table-wrap">
             <div className="act-table-head">
               <h3>Задачи</h3>
-              <div className="seg seg-sm">
-                <button className={timeFilter === 'all' ? 'active' : ''} onClick={() => setTimeFilter('all')}>Все {tasks.length}</button>
-                <button className={timeFilter === 'with' ? 'active' : ''} onClick={() => setTimeFilter('with')}>С учётом времени {tasks.length - noTime}</button>
-                <button className={timeFilter === 'without' ? 'active' : ''} onClick={() => setTimeFilter('without')}>Без учёта {noTime}</button>
+              <div className="act-table-controls">
+                <div className="seg seg-sm" role="group" aria-label="Вид списка задач">
+                  <button className={viewMode === 'tasks' ? 'active' : ''} onClick={() => setViewMode('tasks')}>По задачам</button>
+                  <button className={viewMode === 'projects' ? 'active' : ''} onClick={() => setViewMode('projects')}>По проектам</button>
+                </div>
+                <div className="seg seg-sm">
+                  <button className={timeFilter === 'all' ? 'active' : ''} onClick={() => setTimeFilter('all')}>Все {tasks.length}</button>
+                  <button className={timeFilter === 'with' ? 'active' : ''} onClick={() => setTimeFilter('with')}>С учётом времени {tasks.length - noTime}</button>
+                  <button className={timeFilter === 'without' ? 'active' : ''} onClick={() => setTimeFilter('without')}>Без учёта {noTime}</button>
+                </div>
               </div>
             </div>
             <table className="table act-tasks">
@@ -398,54 +559,51 @@ export function ActivityPage() {
               </thead>
               <tbody>
                 {shownTasks.length === 0 && <tr><td colSpan={many ? 7 : 6} className="muted center">Нет задач</td></tr>}
-                {shownTasks.map((t) => {
-                  const c = Object.values(t.perEmp).reduce((s, x) => ({ status: s.status + x.status, stage: s.stage + x.stage, other: s.other + x.other }), { status: 0, stage: 0, other: 0 });
-                  const isOpen = open.has(t.id);
-                  return (
-                    <Fragment key={t.id}>
-                      <tr className={`act-row ${isOpen ? 'open' : ''}`} onClick={() => toggle(t.id)}>
-                        <td>
-                          <div className="act-task">
-                            <span className="load-caret">{isOpen ? '▾' : '▸'}</span>
-                            <div>
-                              <button className="link" onClick={(ev) => { ev.stopPropagation(); openCard(t); }} title={t.local ? 'Открыть карточку' : 'Открыть в Битрикс24'}>
-                                <span className="muted">#{t.id}</span> {t.title}
-                              </button>
-                              <div className="muted small">{t.status}{t.group ? ` · ${t.group}` : ''} · <a href={t.url} target="_blank" rel="noreferrer" onClick={(ev) => ev.stopPropagation()}>Б24 ↗</a></div>
-                            </div>
-                          </div>
-                        </td>
-                        {many && (
-                          <td>
-                            <span className="act-who">
-                              {emps.filter((e) => t.perEmp[e]).map((e) => <span key={e} title={name(e)}><i className="viz-swatch" style={{ background: color(e) }} />{name(e).split(' ')[0]}</span>)}
-                            </span>
-                          </td>
-                        )}
-                        <td className="nums">{t.seconds ? <b>{fmtDuration(t.seconds)}</b> : <span className="chip warn" title="Изменения были, а время не учтено">не учтено</span>}</td>
-                        <Counts c={c} />
-                        <td className="muted nums">{fmtDateTime(t.lastAt)}</td>
-                      </tr>
-                      {isOpen && (
-                        <tr className="act-events-row">
-                          <td colSpan={many ? 7 : 6}>
-                            <ul className="act-events">
-                              {t.events.map((ev, i) => (
-                                <li key={i} className={`k-${ev.kind}`}>
-                                  <span className="muted nums">{fmtDateTime(ev.at)}</span>
-                                  {many && <span className="act-ev-who"><i className="viz-swatch" style={{ background: color(ev.emp) }} />{name(ev.emp)}</span>}
-                                  <span className="act-ev-text">
-                                    {ev.kind === 'time' ? <><b>⏱ {fmtDuration(ev.seconds || 0)}</b>{ev.text && <span className="muted"> — {ev.text}</span>}</> : ev.text}
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
+                {viewMode === 'tasks'
+                  ? shownTasks.map((t) => renderTaskRow(t))
+                  : projectGroups.map((g) => {
+                      const isCollapsed = collapsedProjects.has(g.key);
+                      const lastAt = g.tasks.reduce((m, t) => (t.lastAt > m ? t.lastAt : m), '');
+                      const contributors = emps.filter((e) => g.perEmp[e]);
+                      return (
+                        <Fragment key={g.key}>
+                          <tr className={`act-proj-row ${isCollapsed ? 'collapsed' : ''}`} onClick={() => toggleProject(g.key)}>
+                            <td>
+                              <div className="act-proj-head">
+                                <span className="load-caret">{isCollapsed ? '▸' : '▾'}</span>
+                                {g.color && <DepartmentDot color={g.color} size={10} />}
+                                <span className="act-proj-title">{g.title}</span>
+                                {g.leadName && <span className="chip accent lead-chip" title="Руководитель проекта">РП: {g.leadName}</span>}
+                                <span className="muted small nums">{ruTasks(g.tasks.length)}</span>
+                              </div>
+                            </td>
+                            {many && (
+                              <td>
+                                <span className="act-who">
+                                  {contributors.map((e) => {
+                                    const c = g.perEmp[e];
+                                    return (
+                                      <span
+                                        key={e}
+                                        title={`${name(e)}${g.leadId === e ? ' (РП)' : ''}${c.seconds ? `: ${fmtDuration(c.seconds)}` : ''}`}
+                                      >
+                                        <i className="viz-swatch" style={{ background: color(e) }} />
+                                        {name(e).split(' ')[0]}
+                                        {c.seconds > 0 && <span className="muted nums">{fmtDuration(c.seconds)}</span>}
+                                      </span>
+                                    );
+                                  })}
+                                </span>
+                              </td>
+                            )}
+                            <td className="nums">{g.seconds ? <b>{fmtDuration(g.seconds)}</b> : <span className="muted">—</span>}</td>
+                            <Counts c={g} />
+                            <td className="muted nums">{lastAt ? fmtDateTime(lastAt) : ''}</td>
+                          </tr>
+                          {!isCollapsed && g.tasks.map((t) => renderTaskRow(t))}
+                        </Fragment>
+                      );
+                    })}
               </tbody>
             </table>
           </div>
