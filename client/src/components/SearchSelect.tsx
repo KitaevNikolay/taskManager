@@ -1,4 +1,40 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { computePopoverPlacement, type PopoverPlacement } from './popoverPosition';
+
+function usePopoverPlacement(
+  open: boolean,
+  rootRef: React.RefObject<HTMLDivElement | null>,
+  popRef: React.RefObject<HTMLDivElement | null>,
+  dep: number,
+): PopoverPlacement {
+  const [pos, setPos] = useState<PopoverPlacement>({ left: 0, up: false });
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const update = () => {
+      const root = rootRef.current;
+      const pop = popRef.current;
+      if (!root || !pop) return;
+      const next = computePopoverPlacement({
+        triggerRect: root.getBoundingClientRect(),
+        popWidth: pop.offsetWidth,
+        popHeight: pop.offsetHeight,
+        viewportWidth: document.documentElement.clientWidth,
+        viewportHeight: window.innerHeight,
+      });
+      setPos((prev) => (prev.left === next.left && prev.up === next.up ? prev : next));
+    };
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [open, dep, rootRef, popRef]);
+
+  return pos;
+}
 
 export interface SearchOption {
   value: string;
@@ -47,6 +83,7 @@ export function SearchSelect({
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -107,6 +144,7 @@ export function SearchSelect({
   };
 
   const canClear = clearValue !== undefined && value !== clearValue;
+  const placement = usePopoverPlacement(open, rootRef, popRef, filtered.length);
 
   // Группируем отфильтрованный список, сохраняя сквозные индексы для клавиатуры
   let lastGroup: string | undefined;
@@ -139,7 +177,7 @@ export function SearchSelect({
       </button>
 
       {open && (
-        <div className="ssel-pop" onKeyDown={onKeyDown}>
+        <div ref={popRef} className={`ssel-pop ${placement.up ? 'up' : ''}`} style={{ left: placement.left }} onKeyDown={onKeyDown}>
           <div className="ssel-search-wrap">
             <input
               ref={inputRef}
@@ -212,6 +250,7 @@ export function MultiSearchSelect({
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -286,6 +325,7 @@ export function MultiSearchSelect({
       : countLabel(values.length);
   const triggerTitle = title
     || (selectedOpts.length ? selectedOpts.map((o) => o.label).join(', ') : allLabel);
+  const placement = usePopoverPlacement(open, rootRef, popRef, filtered.length);
 
   let lastGroup: string | undefined;
 
@@ -319,7 +359,7 @@ export function MultiSearchSelect({
       </button>
 
       {open && (
-        <div className="ssel-pop" onKeyDown={onKeyDown}>
+        <div ref={popRef} className={`ssel-pop ${placement.up ? 'up' : ''}`} style={{ left: placement.left }} onKeyDown={onKeyDown}>
           <div className="ssel-search-wrap">
             <input
               ref={inputRef}
