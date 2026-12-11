@@ -27,7 +27,7 @@ export function daysInYear(a: Pick<Absence, 'date_from' | 'date_to'>, year: numb
   return s <= f ? daysCount(s, f) : 0;
 }
 
-/** Сводка отсутствий за год и контроль полноты заполнения отпусков (без буферных сотрудников) */
+/** Сводка отсутствий за год и контроль полноты заполнения отпусков (включая буферных сотрудников) */
 export function vacationCompleteness(
   employees: Pick<Employee, 'id' | 'is_buffer'>[],
   absences: Pick<Absence, 'employee_id' | 'type' | 'date_from' | 'date_to'>[],
@@ -66,7 +66,6 @@ export function vacationCompleteness(
   const missingIds: number[] = [];
 
   for (const e of employees) {
-    if (e.is_buffer) continue;
     totalEligible += 1;
     const summary = byEmployee[e.id];
     totalVacationDays += summary.vacationDays;

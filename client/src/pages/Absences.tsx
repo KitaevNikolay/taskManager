@@ -284,7 +284,7 @@ function Summary({
 
   const visibleEmployees = useMemo(() => {
     if (filter === 'missing') return employees.filter((e) => missingSet.has(e.id));
-    if (filter === 'filled') return employees.filter((e) => !e.is_buffer && completeness.byEmployee[e.id]?.hasVacation);
+    if (filter === 'filled') return employees.filter((e) => completeness.byEmployee[e.id]?.hasVacation);
     return employees;
   }, [employees, filter, missingSet, completeness]);
 
@@ -425,10 +425,7 @@ function Summary({
                         <>
                           <span>{s.vacationDays} дн.</span>{' '}
                           <span className="muted small">({s.vacationPeriods} пер.)</span>
-                          {!!e.is_buffer && <span className="muted small"> · буфер</span>}
                         </>
-                      ) : e.is_buffer ? (
-                        <span className="muted small">буфер</span>
                       ) : (
                         <span className="abs-vac-missing">
                           <span className="chip warn">не внесён</span>

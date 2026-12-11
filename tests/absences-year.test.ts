@@ -108,7 +108,7 @@ test('daysInYear clamps cross-year absences to exact calendar days per year', ()
   assert.equal(daysInYear(multi, 2028), 2);
 });
 
-test('vacationCompleteness excludes buffer employees and marks sick/dayoff-only employees as missing', () => {
+test('vacationCompleteness includes buffer employees and marks sick/dayoff-only employees as missing', () => {
   const employees = [
     { id: 1, is_buffer: 0 },
     { id: 2, is_buffer: 0 },
@@ -124,16 +124,16 @@ test('vacationCompleteness excludes buffer employees and marks sick/dayoff-only 
     { employee_id: 2, type: 'sick' as const, date_from: '2027-03-03', date_to: '2027-03-05' },
     { employee_id: 2, type: 'dayoff' as const, date_from: '2027-05-12', date_to: '2027-05-12' },
     // Employee 3: no absences at all
-    // Employee 4 (buffer): even if an absence is attached, buffer must be excluded from completeness totals
+    // Employee 4 (buffer): real person — included in vacation completeness
     { employee_id: 4, type: 'vacation' as const, date_from: '2027-09-01', date_to: '2027-09-10' },
   ];
 
   const c2027 = vacationCompleteness(employees, absences, 2027);
   assert.equal(c2027.year, 2027);
-  assert.equal(c2027.totalEligible, 3);
-  assert.equal(c2027.filledCount, 1);
+  assert.equal(c2027.totalEligible, 4);
+  assert.equal(c2027.filledCount, 2);
   assert.deepEqual(c2027.missingIds, [2, 3]);
-  assert.equal(c2027.totalVacationDays, 22);
+  assert.equal(c2027.totalVacationDays, 32);
 
   assert.deepEqual(c2027.byEmployee[1], {
     vacationDays: 22,
@@ -320,13 +320,13 @@ test('end-to-end 2027 absences creation, XLSX/CSV import, duplicate skip, year q
     ],
   );
 
-  // 5. Compute completeness on server rows (buffer employee 703 is excluded)
+  // 5. Compute completeness on server rows (buffer employee 703 is included and currently missing vacation)
   const emps = await apiReq<Employee[]>('GET', '/employees');
   assert.equal(emps.status, 200);
   const compBeforeDup = vacationCompleteness(emps.data, list2027.data, 2027);
-  assert.equal(compBeforeDup.totalEligible, 2);
+  assert.equal(compBeforeDup.totalEligible, 3);
   assert.equal(compBeforeDup.filledCount, 2);
-  assert.deepEqual(compBeforeDup.missingIds, []);
+  assert.deepEqual(compBeforeDup.missingIds, [703]);
   assert.equal(compBeforeDup.totalVacationDays, 8 + 14);
   assert.equal(compBeforeDup.byEmployee[701].sickDays, 3);
 
