@@ -6,6 +6,7 @@ import { q } from './db.ts';
 import { api, HttpError, ScopeError } from './routes.ts';
 import { BitrixError } from './bitrix.ts';
 import { startSyncLoop } from './sync.ts';
+import { startDashboardLoop } from './dashboard.ts';
 
 const PORT = Number(process.env.PORT || 3001);
 
@@ -18,6 +19,7 @@ if (process.env.TRUST_PROXY) {
   const v = process.env.TRUST_PROXY;
   app.set('trust proxy', v === 'true' ? true : /^\d+$/.test(v) ? Number(v) : v);
 }
+app.use('/api/notes/create-tasks', express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '1mb' }));
 
 // ---------- Авторизация: вход, восстановление пароля — без сессии; остальное API — только после входа ----------
@@ -52,4 +54,5 @@ app.listen(PORT, HOST, () => {
   }
   if (!mailConfigured()) console.log('SMTP не настроен — восстановление пароля: npm run reset-password -- <логин>');
   startSyncLoop();
+  startDashboardLoop();
 });

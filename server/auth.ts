@@ -102,7 +102,7 @@ function deleteUserData(id: number) {
   q.tx(() => {
     q.run('DELETE FROM absence_shifts WHERE absence_id IN (SELECT id FROM absences WHERE user_id = ?)', id);
     q.run('DELETE FROM notes WHERE tab_id IN (SELECT id FROM note_tabs WHERE user_id = ?)', id);
-    for (const t of ['absences', 'note_tabs', 'employees', 'departments', 'queue', 'alerts', 'task_notify', 'push_subscriptions', 'sessions', 'password_resets']) {
+    for (const t of ['absences', 'dayoff_grants', 'dashboard_snapshots', 'note_tabs', 'employees', 'departments', 'queue', 'alerts', 'task_notify', 'push_subscriptions', 'sessions', 'password_resets']) {
       q.run(`DELETE FROM ${t} WHERE user_id = ?`, id);
     }
     q.run('DELETE FROM users WHERE id = ?', id);

@@ -1,3 +1,41 @@
+export interface DayoffStats {
+  granted: number;
+  used: number;
+  left: number;
+  to_work: number;
+  open_grants: number;
+  legacy_granted: number;
+}
+
+export interface DayoffWorkoff {
+  id: number;
+  grant_id: number;
+  days: number;
+  worked_on: string;
+  comment: string | null;
+  created_at: string;
+}
+
+export interface DayoffGrant {
+  id: number;
+  employee_id: number;
+  days: number;
+  granted_on: string;
+  comment: string | null;
+  created_at: string;
+  worked: number;
+  remaining: number;
+  status: 'open' | 'closed';
+  workoffs: DayoffWorkoff[];
+}
+
+export interface LeadDepartment {
+  id: number;
+  group_id: number;
+  title: string;
+  color: string;
+}
+
 export interface Employee {
   id: number;
   name: string;
@@ -8,13 +46,16 @@ export interface Employee {
   sort_order: number;
   is_buffer: number;
   dayoff_granted: number;
-  dayoff?: { granted: number; used: number; left: number };
+  dayoff?: DayoffStats;
+  lead_departments?: LeadDepartment[];
   absence_now?: Absence | null;
   absence_next?: Absence | null;
   open_count?: number;
   overdue_count?: number;
   in_progress_count?: number;
   notes_count?: number;
+  kanban_views?: number;
+  kanban_last_viewed_at?: string | null;
 }
 
 export type AbsenceType = 'vacation' | 'dayoff' | 'sick';
@@ -125,8 +166,30 @@ export interface Department {
   title: string;
   color: string;
   sort_order: number;
+  lead_id?: number | null;
+  lead_name?: string | null;
   open_count?: number;
   stages_count?: number;
+}
+
+export interface QueueProject {
+  group_id: number;
+  title: string;
+  color: string | null;
+  connected: boolean;
+  open_count: number;
+}
+
+export interface ActivityProjectOption {
+  key: string;
+  group_id: number;
+  title: string;
+  color: string | null;
+  connected: boolean;
+  lead_id: number | null;
+  lead_name: string | null;
+  employee_ids: number[];
+  tasks_count: number;
 }
 
 export interface Meta {
@@ -248,6 +311,7 @@ export interface ActTask {
   id: number;
   title: string;
   status: string;
+  groupId: number | null;
   group: string | null;
   url: string;
   local: boolean;
@@ -265,6 +329,18 @@ export interface ActivityReport {
   daily: Record<number, Record<string, number>>;
   totals: Record<number, ActCounters & { tasks: number }>;
   tasks: ActTask[];
+}
+
+export type DashboardPeriod = 'today' | 'yesterday' | 'week';
+export interface DashboardResponse {
+  period: DashboardPeriod;
+  from: string;
+  to: string;
+  updatedAt: string | null;
+  refreshing: boolean;
+  stale: boolean;
+  nextRefreshMin: number;
+  report: ActivityReport | null;
 }
 
 /** Длительность: «7 ч 30 мин», «45 мин» */

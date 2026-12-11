@@ -103,7 +103,12 @@ export function queuePush(alert: any) {
         void sendPush(userId, { title: `Новых алертов: ${batch.length}`, body: `${titles}${batch.length > 3 ? '\n…' : ''}`, tag: 'alert-batch' });
       }
     }
-  }, 3000);
+  }, 3000).unref();
+}
+
+export function clearPendingPushes() {
+  if (timer) { clearTimeout(timer); timer = null; }
+  pending.clear();
 }
 
 const uid = (req: any) => req.user.id as number;

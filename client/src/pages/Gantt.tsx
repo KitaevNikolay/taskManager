@@ -23,7 +23,7 @@ interface Row {
 
 interface Drag { taskId: number; mode: 'move' | 'l' | 'r'; x0: number; start: number; end: number; delta: number }
 
-export function GanttPage() {
+export function GanttPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { employees, version, toast, bump, openTask, meta } = useApp();
   const [scope, setScope] = useState<string>('all');
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -225,10 +225,10 @@ export function GanttPage() {
   }
   const conflicts = rows.filter((r) => r.task?.deadline && r.end !== undefined && r.end > dayNum(toYmd(r.task.deadline))).length;
 
-  return (
-    <div className="page page-wide">
-      <div className="page-head">
-        <h1>Гант</h1>
+  const content = (
+    <>
+      <div className={embedded ? 'gantt-embedded-head' : 'page-head'}>
+        {!embedded && <h1>Гант</h1>}
         <div className="toolbar">
           <select value={scope} onChange={(e) => setScope(e.target.value)}>
             <option value="all">Все мои отделы и сотрудники</option>
@@ -341,6 +341,8 @@ export function GanttPage() {
         </div>
         {rows.length === 0 && <div className="muted center" style={{ padding: 24 }}>Нет открытых задач</div>}
       </div>
-    </div>
+    </>
   );
+
+  return embedded ? content : <div className="page page-wide">{content}</div>;
 }

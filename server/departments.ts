@@ -36,11 +36,32 @@ async function lookupGroup(groupId: number) {
 
 const withStats = (userId: number) =>
   q.all<any>(
-    `SELECT d.*,
+    `SELECT d.*, e.name AS lead_name,
        (SELECT COUNT(*) FROM tasks t WHERE t.group_id = d.group_id AND t.status NOT IN (5,7)) AS open_count,
        (SELECT COUNT(*) FROM stages s WHERE s.entity_id = d.group_id) AS stages_count
-     FROM departments d WHERE d.user_id = ? ORDER BY d.sort_order, d.id`, userId,
+     FROM departments d
+     LEFT JOIN employees e ON e.user_id = d.user_id AND e.id = d.lead_id
+     WHERE d.user_id = ? ORDER BY d.sort_order, d.id`, userId,
   );
+
+const getDepartment = (id: number) =>
+  q.get<any>(
+    `SELECT d.*, e.name AS lead_name
+     FROM departments d
+     LEFT JOIN employees e ON e.user_id = d.user_id AND e.id = d.lead_id
+     WHERE d.id = ?`,
+    id,
+  );
+
+function validateLead(userId: number, raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) throw new ScopeError(400, 'Некорректный руководитель проекта');
+  if (!q.get('SELECT 1 FROM employees WHERE user_id = ? AND id = ?', userId, id)) {
+    throw new ScopeError(400, 'Руководитель должен быть среди ваших сотрудников');
+  }
+  return id;
+}
 
 departmentsApi.get('/departments', (req, res) => res.json(withStats(uid(req))));
 
@@ -66,14 +87,18 @@ departmentsApi.post('/departments', async (req, res) => {
   const groupId = Number(req.body?.group_id);
   if (!Number.isInteger(groupId) || groupId <= 0) throw new ScopeError(400, 'Укажите ID группы Битрикс24');
   if (q.get('SELECT 1 FROM departments WHERE user_id = ? AND group_id = ?', uid(req), groupId)) throw new ScopeError(409, 'Этот отдел уже добавлен');
+  const leadId = 'lead_id' in (req.body || {}) ? validateLead(uid(req), req.body.lead_id) : null;
   const g = await lookupGroup(groupId);
   if (!g.name && !g.stages.length) throw new ScopeError(404, 'Группа не найдена или у вебхука нет к ней доступа');
   const count = q.get<{ n: number }>('SELECT COUNT(*) AS n FROM departments WHERE user_id = ?', uid(req))!.n;
   const title = String(req.body?.title || '').trim() || g.name || `Группа ${groupId}`;
   const color = /^#[0-9a-f]{6}$/i.test(req.body?.color) ? req.body.color : DEPARTMENT_COLORS[count % DEPARTMENT_COLORS.length];
-  const r = q.run('INSERT INTO departments(user_id, group_id, title, color, sort_order) VALUES(?,?,?,?,?)', uid(req), groupId, title.slice(0, 80), color, count + 1);
+  const r = q.run(
+    'INSERT INTO departments(user_id, group_id, title, color, sort_order, lead_id) VALUES(?,?,?,?,?,?)',
+    uid(req), groupId, title.slice(0, 80), color, count + 1, leadId,
+  );
   await syncStages([groupId]).catch(() => null);
-  res.json(q.get('SELECT * FROM departments WHERE id = ?', Number(r.lastInsertRowid)));
+  res.json(getDepartment(Number(r.lastInsertRowid)));
   void runSync({ full: true }); // подтянуть задачи нового отдела
 });
 
@@ -83,8 +108,14 @@ departmentsApi.put('/departments/:id', (req, res) => {
   const title = String(req.body?.title || '').trim();
   if (!title) throw new ScopeError(400, 'Укажите название');
   const color = /^#[0-9a-f]{6}$/i.test(req.body?.color) ? req.body.color : null;
-  q.run('UPDATE departments SET title = ?, color = COALESCE(?, color) WHERE id = ?', title.slice(0, 80), color, id);
-  res.json(q.get('SELECT * FROM departments WHERE id = ?', id));
+  const hasLead = 'lead_id' in (req.body || {});
+  const leadId = hasLead ? validateLead(uid(req), req.body.lead_id) : undefined;
+  if (hasLead) {
+    q.run('UPDATE departments SET title = ?, color = COALESCE(?, color), lead_id = ? WHERE id = ?', title.slice(0, 80), color, leadId, id);
+  } else {
+    q.run('UPDATE departments SET title = ?, color = COALESCE(?, color) WHERE id = ?', title.slice(0, 80), color, id);
+  }
+  res.json(getDepartment(id));
 });
 
 departmentsApi.delete('/departments/:id', (req, res) => {

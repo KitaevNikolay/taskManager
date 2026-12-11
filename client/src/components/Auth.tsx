@@ -144,7 +144,7 @@ export function ResetScreen({ onDone }: { onDone: () => void }) {
     setBusy(true);
     try {
       await api.post('/auth/reset', { token, password });
-      window.history.replaceState(null, '', '/#/kanban');
+      window.history.replaceState(null, '', '/#/dashboard');
       onDone();
     } catch (err: any) {
       setError(err.message);
@@ -159,7 +159,7 @@ export function ResetScreen({ onDone }: { onDone: () => void }) {
       <label className="field"><span>Ещё раз</span><input type="password" autoComplete="new-password" value={password2} onChange={(e) => setPassword2(e.target.value)} required /></label>
       {error && <div className="form-error">{error}</div>}
       <button className="btn primary" disabled={busy}>Сохранить и войти</button>
-      <a className="link center small" href="/#/kanban">← Ко входу</a>
+      <a className="link center small" href="/#/dashboard">← Ко входу</a>
     </AuthCard>
   );
 }

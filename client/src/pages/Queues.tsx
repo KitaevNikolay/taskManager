@@ -1,64 +1,197 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DndContext, DragOverlay, PointerSensor, closestCenter, pointerWithin, useDroppable, useSensor, useSensors,
   type CollisionDetection, type DragEndEvent, type DragOverEvent, type DragStartEvent,
 } from '@dnd-kit/core';
 import { SortableContext, arrayMove, rectSortingStrategy, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { api, departmentOf, fmtDate, taskState, toYmd, type Employee, type Task } from '../api';
+import { api, departmentOf, fmtDate, taskState, toYmd, type Employee, type QueueProject, type Task } from '../api';
 import { useApp } from '../App';
 import { Avatar, TaskCard } from '../components/TaskCard';
+import { SearchSelect, type SearchOption } from '../components/SearchSelect';
 import { TaskBoard } from './Kanban';
+import { GanttPage } from './Gantt';
 import { AbsenceBadge } from '../components/AbsenceBadge';
-import { DistributeView, LoadView } from './QueuesLoad';
+import { LoadView, teamOf } from './QueuesLoad';
 
 export interface Queue { employee: Employee; tasks: Task[] }
 
 const COL = 'col:';
 const DROP = 'drop:';
-const readEmployeeFromHash = () => Number(new URLSearchParams(window.location.hash.split('?')[1] || '').get('employee')) || null;
+const hashParam = (k: string) => new URLSearchParams(window.location.hash.split('?')[1] || '').get(k);
+const readEmployeeFromHash = () => Number(hashParam('employee')) || null;
+const parseProject = (raw: string | null): number | null => {
+  if (raw === null || raw === '') return null;
+  if (raw === '0') return 0;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+/** Проект (группа Б24) для «среза» очереди: из адреса, иначе последний выбранный (0 — «Без проекта») */
+const readProject = (): number | null => {
+  const fromHash = parseProject(hashParam('project'));
+  if (fromHash !== null) return fromHash;
+  try {
+    return parseProject(localStorage.getItem('queues-project'));
+  } catch {
+    return null;
+  }
+};
 
-type Mode = 'load' | 'distribute' | 'columns';
+type Mode = 'load' | 'columns' | 'gantt';
 const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: 'load', label: 'Нагрузка', hint: 'Строка на сотрудника: загрузка, текущая задача, проблемы' },
-  { id: 'distribute', label: 'Распределение', hint: 'Раздать задачи из буфера или без исполнителя' },
   { id: 'columns', label: 'Колонки', hint: 'Очередь каждого сотрудника колонкой' },
+  { id: 'gantt', label: 'Гант', hint: 'Диаграмма Ганта: сроки, план и зависимости задач' },
 ];
+const parseMode = (m: string | null): Mode | null => (m === 'load' || m === 'columns' || m === 'gantt' ? m : null);
 const savedMode = (): Mode => {
+  const fromHash = parseMode(hashParam('mode'));
+  if (fromHash) return fromHash;
   try {
-    const m = localStorage.getItem('queues-mode');
-    return m === 'distribute' || m === 'columns' ? m : 'load';
+    return parseMode(localStorage.getItem('queues-mode')) || 'load';
   } catch {
     return 'load';
   }
 };
 
 export function QueuesPage() {
-  const { employees, meta, version, toast } = useApp();
+  const { employees, reloadEmployees, meta, version, toast } = useApp();
   const [selected, setSelected] = useState<number | null>(readEmployeeFromHash);
   const [groupId, setGroupId] = useState<number | null>(null);
   const [mode, setModeState] = useState<Mode>(savedMode);
   const [queues, setQueues] = useState<Queue[] | null>(null);
   const [norm, setNorm] = useState(8);
+  /** Проект (группа Б24): null — все проекты, 0 — без проекта */
+  const [project, setProject] = useState<number | null>(readProject);
+  const [queueProjects, setQueueProjects] = useState<QueueProject[]>([]);
   const boardGroup = groupId ?? meta?.departments[0]?.group_id ?? null;
 
   const setMode = (m: Mode) => {
     setModeState(m);
     try { localStorage.setItem('queues-mode', m); } catch { /* не запомним — не страшно */ }
   };
+  /** Адрес страницы: и сотрудник, и проект живут в hash, чтобы ссылкой можно было поделиться */
+  const writeHash = (next: { employee?: number | null; project?: number | null }) => {
+    const emp = next.employee !== undefined ? next.employee : selected;
+    const proj = next.project !== undefined ? next.project : project;
+    const params = new URLSearchParams();
+    if (proj !== null) params.set('project', String(proj));
+    if (emp) params.set('employee', String(emp));
+    const qs = params.toString();
+    window.history.replaceState(null, '', `#/queues${qs ? `?${qs}` : ''}`);
+  };
   const select = (id: number | null) => {
     setSelected(id);
-    window.history.replaceState(null, '', id ? `#/queues?employee=${id}` : '#/queues');
+    writeHash({ employee: id });
+  };
+  const pickProject = (id: number | null) => {
+    setProject(id);
+    try {
+      if (id !== null) localStorage.setItem('queues-project', String(id));
+      else localStorage.removeItem('queues-project');
+    } catch { /* приватный режим — просто не запомним */ }
+    writeHash({ project: id });
   };
   useEffect(() => {
-    const h = () => setSelected(readEmployeeFromHash());
+    const h = () => {
+      setSelected(readEmployeeFromHash());
+      const rawProj = hashParam('project');
+      if (rawProj !== null) {
+        const nextProj = parseProject(rawProj);
+        setProject(nextProj);
+        try {
+          if (nextProj !== null) localStorage.setItem('queues-project', String(nextProj));
+          else localStorage.removeItem('queues-project');
+        } catch { /* приватный режим */ }
+      } else {
+        setProject(readProject());
+      }
+      const nextMode = parseMode(hashParam('mode'));
+      if (nextMode) setModeState(nextMode);
+    };
     window.addEventListener('hashchange', h);
     return () => window.removeEventListener('hashchange', h);
   }, []);
 
-  const load = () => api.get<Queue[]>('/queues').then(setQueues).catch((e) => toast(e.message, 'error'));
-  useEffect(() => void load(), [version]); // eslint-disable-line
+  // Учёт просмотров канбана сотрудника — для формирования топ-10 частых в правой панели
+  const lastTrackedEmpRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!selected) {
+      lastTrackedEmpRef.current = null;
+      return;
+    }
+    if (lastTrackedEmpRef.current === selected) return;
+    lastTrackedEmpRef.current = selected;
+    api.post(`/employees/${selected}/kanban-view`).then(() => reloadEmployees()).catch(() => null);
+  }, [selected, reloadEmployees]);
+
+  const load = () =>
+    api
+      .get<Queue[]>('/queues' + (project !== null ? `?project=${project}` : ''))
+      .then(setQueues)
+      .catch((e) => toast(e.message, 'error'));
+  useEffect(() => void load(), [version, project]); // eslint-disable-line
+  useEffect(() => {
+    let cancelled = false;
+    api.get<QueueProject[]>('/queues/projects').then((list) => { if (!cancelled) setQueueProjects(list); }).catch(() => null);
+    return () => { cancelled = true; };
+  }, [version, meta]);
   useEffect(() => void api.get<{ loadNorm: number }>('/settings').then((s) => setNorm(s.loadNorm || 8)), []);
+
+  const connectedProjects = useMemo(
+    () => (queueProjects.length
+      ? queueProjects.filter((p) => p.connected)
+      : (meta?.departments || []).map((d) => ({ group_id: d.group_id, title: d.title, color: d.color, connected: true, open_count: d.open_count ?? 0 }))),
+    [queueProjects, meta],
+  );
+  const externalProjects = useMemo(() => queueProjects.filter((p) => !p.connected), [queueProjects]);
+  const allProjectOptions = useMemo(() => [...connectedProjects, ...externalProjects], [connectedProjects, externalProjects]);
+
+  const projectLabel = (id: number) =>
+    id === 0
+      ? 'Без проекта'
+      : allProjectOptions.find((p) => p.group_id === id)?.title
+        || meta?.departments.find((d) => d.group_id === id)?.title
+        || queues?.flatMap((q) => q.tasks).find((t) => t.group_id === id)?.group_name
+        || `Проект #${id}`;
+  const showProjectSelect = Boolean(
+    allProjectOptions.length || project !== null || queues?.some((q) => q.tasks.length > 0),
+  );
+  const projectSelectOptions = useMemo<SearchOption[]>(() => {
+    const useGroups = connectedProjects.length > 0 && externalProjects.length > 0;
+    const out: SearchOption[] = [{ value: '', label: 'Все проекты' }];
+    for (const p of connectedProjects) {
+      out.push({
+        value: String(p.group_id),
+        label: p.title,
+        color: p.color,
+        group: useGroups ? 'Отделы' : undefined,
+        sub: p.open_count ? `${p.open_count}` : undefined,
+      });
+    }
+    for (const p of externalProjects) {
+      out.push({
+        value: String(p.group_id),
+        label: p.title,
+        group: useGroups ? 'Проекты из задач' : undefined,
+        sub: `${p.open_count}`,
+      });
+    }
+    if (project !== null && project > 0 && !allProjectOptions.some((p) => p.group_id === project)) {
+      out.push({ value: String(project), label: projectLabel(project) });
+    }
+    out.push({ value: '0', label: 'Без проекта' });
+    return out;
+  }, [connectedProjects, externalProjects, allProjectOptions, project, meta, queues]); // eslint-disable-line react-hooks/exhaustive-deps
+  const employeeKanbanOptions = useMemo<SearchOption[]>(() => [
+    ...employees.map((x) => ({
+      value: String(x.id),
+      label: x.name,
+      sub: x.department || x.position || undefined,
+      badge: x.lead_departments?.length ? 'РП' : undefined,
+      keywords: [x.position, x.department].filter(Boolean).join(' '),
+    })),
+  ], [employees]);
 
   const emp = employees.find((e) => e.id === selected);
   if (emp) {
@@ -66,9 +199,15 @@ export function QueuesPage() {
       <div className="page page-wide">
         <div className="row queue-back">
           <button className="btn ghost sm" onClick={() => select(null)}>← Все очереди</button>
-          <select value={emp.id} onChange={(e) => select(Number(e.target.value))}>
-            {employees.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
+          <SearchSelect
+            value={String(emp.id)}
+            options={employeeKanbanOptions}
+            onChange={(v) => v && select(Number(v))}
+            placeholder="Выберите сотрудника…"
+            searchPlaceholder="Поиск сотрудника…"
+            ariaLabel="Выбрать сотрудника"
+            title="Переключиться на канбан другого сотрудника"
+          />
         </div>
         <TaskBoard
           employeeId={emp.id}
@@ -89,22 +228,54 @@ export function QueuesPage() {
           {MODES.map((m) => <button key={m.id} className={mode === m.id ? 'active' : ''} title={m.hint} onClick={() => setMode(m.id)}>{m.label}</button>)}
         </div>
         <div className="toolbar">
-          <select value="" onChange={(e) => e.target.value && select(Number(e.target.value))} title="Открыть канбан сотрудника">
-            <option value="">Канбан сотрудника…</option>
-            {employees.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
+          {mode !== 'gantt' && showProjectSelect && (
+            <SearchSelect
+              value={project !== null ? String(project) : ''}
+              options={projectSelectOptions}
+              onChange={(v) => pickProject(v === '' ? null : Number(v))}
+              clearValue=""
+              placeholder="Все проекты"
+              searchPlaceholder="Поиск проекта…"
+              ariaLabel="Фильтр по проекту"
+              title="Показать очередь по проекту: только задачи этого проекта"
+            />
+          )}
+          {mode !== 'gantt' && project !== null && (
+            <span className="chip accent" title="Очередь показана только по этому проекту">
+              {projectLabel(project)}
+            </span>
+          )}
+          <SearchSelect
+            value=""
+            options={employeeKanbanOptions}
+            onChange={(v) => v && select(Number(v))}
+            placeholder="Канбан сотрудника…"
+            searchPlaceholder="Поиск сотрудника…"
+            ariaLabel="Открыть канбан сотрудника"
+            title="Открыть канбан сотрудника"
+          />
         </div>
       </div>
-      {!queues ? (
+      {mode === 'gantt' ? (
+        <GanttPage embedded />
+      ) : !queues ? (
         <div className="muted">Загрузка…</div>
       ) : queues.length === 0 ? (
         <div className="card muted">Нет сотрудников. <a href="#/employees">Добавить →</a></div>
       ) : mode === 'load' ? (
-        <LoadView queues={queues} norm={norm} onOpen={select} reload={load} />
-      ) : mode === 'distribute' ? (
-        <DistributeView queues={queues} norm={norm} reload={load} />
+        <LoadView
+          queues={queues}
+          norm={norm}
+          project={project}
+          onOpen={select}
+          reload={load}
+          onOpenProjectColumns={(gid) => {
+            pickProject(gid);
+            setMode('columns');
+          }}
+        />
       ) : (
-        <AllQueues onOpen={select} queues={queues} setQueues={setQueues} />
+        <AllQueues onOpen={select} queues={queues} setQueues={setQueues} project={project} />
       )}
     </div>
   );
@@ -112,7 +283,7 @@ export function QueuesPage() {
 
 /** Все очереди: колонки сотрудников (порядок меняется перетаскиванием за шапку),
  *  задачи переставляются внутри очереди и переносятся между сотрудниками (= смена ответственного в Б24) */
-function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void; queues: Queue[]; setQueues: (q: Queue[]) => void }) {
+function AllQueues({ onOpen, queues, setQueues, project }: { onOpen: (id: number) => void; queues: Queue[]; setQueues: (q: Queue[]) => void; project: number | null }) {
   const { toast, bump, reloadEmployees } = useApp();
   const [search, setSearch] = useState('');
   const [planFor, setPlanFor] = useState<Queue | null>(null);
@@ -120,6 +291,7 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
   const [activeTask, setActiveTask] = useState<Task | null>(null);
   const [activeCol, setActiveCol] = useState<Queue | null>(null);
   const [overEmp, setOverEmp] = useState<number | null>(null);
+  const [groupByTeam, setGroupByTeam] = useState(true);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const empOf = (id: unknown): number | null => {
@@ -144,7 +316,18 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
 
   const shown = queues.filter((x) => !search || x.employee.name.toLowerCase().includes(search.toLowerCase()));
 
-  const saveOrder = (empId: number, tasks: Task[]) => api.put(`/queues/${empId}`, { taskIds: tasks.map((t) => t.id) });
+  // Команды (поле «Отдел»): та же группировка, что в «Нагрузке»
+  const teams = useMemo(() => [...new Set(shown.map((q) => teamOf(q.employee)))].sort(), [shown]);
+  const grouped = useMemo(
+    () =>
+      groupByTeam && teams.length > 1
+        ? teams.map((t) => ({ team: t, items: shown.filter((q) => teamOf(q.employee) === t) })).filter((g) => g.items.length)
+        : [{ team: '', items: shown }],
+    [shown, teams, groupByTeam],
+  );
+
+  const saveOrder = (empId: number, tasks: Task[]) =>
+    api.put(`/queues/${empId}${project !== null ? `?project=${project}` : ''}`, { taskIds: tasks.map((t) => t.id) });
 
   const reset = () => {
     setActiveTask(null);
@@ -171,6 +354,9 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
       const from = queues.findIndex((x) => COL + x.employee.id === activeId);
       const to = queues.findIndex((x) => COL + x.employee.id === overId);
       if (from < 0 || to < 0 || from === to) return;
+      // При группировке по командам колонку нельзя перетащить в чужую группу:
+      // порядок внутри общей очереди не изменит отдел сотрудника, и он вернулся бы на место
+      if (grouped.length > 1 && teamOf(queues[from].employee) !== teamOf(queues[to].employee)) return;
       const next = arrayMove(queues, from, to);
       setQueues(next);
       try {
@@ -223,31 +409,49 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
     <>
       <div className="toolbar load-toolbar">
         <input className="search" placeholder="Показать сотрудников: имя" value={search} onChange={(e) => setSearch(e.target.value)} />
+        {teams.length > 1 && (
+          <label className="check"><input type="checkbox" checked={groupByTeam} onChange={(e) => setGroupByTeam(e.target.checked)} /> По командам</label>
+        )}
         <span className="muted small">
           Колонки перетаскиваются за шапку. Задачу можно перетащить в очередь другого сотрудника — он станет ответственным в Битрикс24.
         </span>
       </div>
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={reset}>
         <SortableContext items={shown.map((x) => COL + x.employee.id)} strategy={rectSortingStrategy}>
-          <div className="queues">
-            {shown.map((qu) => (
-              <QueueColumn
-                key={qu.employee.id}
-                queue={qu}
-                isTarget={!!activeTask && overEmp === qu.employee.id && activeTask.responsible_id !== qu.employee.id}
-                onPlan={() => setPlanFor(qu)}
-                onPick={() => setPickFor(qu)}
-                onOpen={() => onOpen(qu.employee.id)}
-              />
-            ))}
-          </div>
+          {grouped.map((g) => {
+            const groupTasks = g.items.reduce((n, q) => n + q.tasks.length, 0);
+            return (
+              <div key={g.team || 'all'} className={`queue-group ${g.team ? 'queue-track' : ''}`}>
+                {g.team && (
+                  <div className="queue-track-head">
+                    <span className="queue-track-title">{g.team}</span>
+                    <span className="queue-track-meta muted small nums">
+                      {g.items.length} чел. · {groupTasks} задач
+                    </span>
+                  </div>
+                )}
+                <div className="queues">
+                  {g.items.map((qu) => (
+                    <QueueColumn
+                      key={qu.employee.id}
+                      queue={qu}
+                      isTarget={!!activeTask && overEmp === qu.employee.id && activeTask.responsible_id !== qu.employee.id}
+                      onPlan={() => setPlanFor(qu)}
+                      onPick={() => setPickFor(qu)}
+                      onOpen={() => onOpen(qu.employee.id)}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </SortableContext>
         <DragOverlay dropAnimation={null}>
           {activeTask && <TaskCard task={activeTask} className="dragging" showResponsible={false} showStage />}
           {activeCol && <div className="queue card dragging-col"><QueueHeader employee={activeCol.employee} /></div>}
         </DragOverlay>
       </DndContext>
-      {planFor && <PlanModal queue={planFor} onClose={() => setPlanFor(null)} />}
+      {planFor && <PlanModal queue={planFor} project={project} onClose={() => setPlanFor(null)} />}
       {pickFor && <PickModal queue={pickFor} onClose={() => setPickFor(null)} />}
     </>
   );
@@ -347,13 +551,21 @@ export function SortableItem({ task, index }: { task: Task; index: number }) {
 
 interface PlanRow { taskId: number; title: string; days: number; start: string; end: string; deadline: string | null; conflict: boolean }
 
-export function PlanModal({ queue, onClose }: { queue: Queue; onClose: () => void }) {
-  const { toast, bump } = useApp();
+export function PlanModal({ queue, project = null, onClose }: { queue: Queue; project?: number | null; onClose: () => void }) {
+  const { toast, bump, meta } = useApp();
   const [startDate, setStartDate] = useState(toYmd(new Date().toISOString()));
   const [link, setLink] = useState(true);
   const [plan, setPlan] = useState<PlanRow[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const url = `/queues/${queue.employee.id}/plan`;
+  const url = `/queues/${queue.employee.id}/plan${project !== null ? `?project=${project}` : ''}`;
+  const projectLabel =
+    project === null
+      ? null
+      : project === 0
+        ? 'Без проекта'
+        : meta?.departments.find((d) => d.group_id === project)?.title
+          || queue.tasks.find((t) => t.group_id === project)?.group_name
+          || `Проект #${project}`;
 
   useEffect(() => {
     api.post<{ plan: PlanRow[] }>(url, { startDate }).then((r) => setPlan(r.plan)).catch((e) => toast(e.message, 'error'));
@@ -377,7 +589,12 @@ export function PlanModal({ queue, onClose }: { queue: Queue; onClose: () => voi
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal card" onClick={(e) => e.stopPropagation()}>
-        <h2>Цепочка задач: {queue.employee.name}</h2>
+        <h2>Цепочка задач: {queue.employee.name}{projectLabel ? ` — ${projectLabel}` : ''}</h2>
+        {projectLabel && (
+          <div className="form-hint">
+            Планируются только задачи проекта «{projectLabel}» — задачи из других проектов не затрагиваются.
+          </div>
+        )}
         <p className="muted small">
           Задачи из очереди (кроме стоящих на паузе, отложенных и ждущих контроля) встают друг за другом по рабочим дням. Длительность берётся из оценки времени, затем из текущего плана, иначе — значение по умолчанию из настроек.
         </p>

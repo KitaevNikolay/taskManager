@@ -274,6 +274,20 @@ addCol('users', 'settings TEXT', 'settings');
 addCol('users', 'notify TEXT', 'notify');
 addCol('notes', 'daily_on TEXT', 'daily_on'); // заметка дня: YYYY-MM-DD
 addCol('users', 'remind TEXT', 'remind');   // JSON: настройки напоминаний в задачах
+addCol('departments', 'lead_id INTEGER', 'lead_id'); // руководитель проекта (сотрудник из employees)
+addCol('employees', 'kanban_views INTEGER NOT NULL DEFAULT 0', 'kanban_views'); // частота открытия канбана сотрудника
+addCol('employees', 'kanban_last_viewed_at TEXT', 'kanban_last_viewed_at');
+
+// Почасовые снимки дашборда (today / yesterday / week) — отдаются мгновенно без тяжёлого опроса Б24
+db.exec(`CREATE TABLE IF NOT EXISTS dashboard_snapshots (
+  user_id INTEGER NOT NULL,
+  period TEXT NOT NULL,
+  date_from TEXT NOT NULL,
+  date_to TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, period)
+);`);
 
 // Последняя активность людей по задаче: без собственных напоминаний и действий вебхука (ACTIVITY_DATE их учитывает)
 if (!cols('tasks').includes('human_activity_date')) {
@@ -309,6 +323,32 @@ db.exec(`CREATE TABLE IF NOT EXISTS note_links (
   PRIMARY KEY (note_id, kind, target_id)
 );
 CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(kind, target_id);`);
+
+// Отгулы: начисления (за переработки) и отработки (когда сотрудник отрабатывает выданные отгулы)
+db.exec(`CREATE TABLE IF NOT EXISTS dayoff_grants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  employee_id INTEGER NOT NULL,
+  days REAL NOT NULL,
+  granted_on TEXT NOT NULL,
+  comment TEXT,
+  client_op_id TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, client_op_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dayoff_grants_emp ON dayoff_grants(user_id, employee_id, granted_on);
+CREATE TABLE IF NOT EXISTS dayoff_workoffs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  grant_id INTEGER NOT NULL REFERENCES dayoff_grants(id) ON DELETE CASCADE,
+  days REAL NOT NULL,
+  worked_on TEXT NOT NULL,
+  comment TEXT,
+  client_op_id TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, client_op_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dayoff_workoffs_grant ON dayoff_workoffs(grant_id, worked_on);`);
 
 // Полнотекстовый поиск по заметкам: unicode61 приводит кириллицу к одному регистру (LOWER в SQLite так не умеет)
 {

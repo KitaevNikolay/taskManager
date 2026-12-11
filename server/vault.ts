@@ -109,7 +109,7 @@ export function buildVault(userId: number): Map<string, string> {
 
 function taskFile(t: any) {
   const b24 = `${PORTAL_URL}/company/personal/user/${t.responsible_id || 0}/tasks/task/view/${t.id}/`;
-  const app = `${APP_URL}/?task=${t.id}#/kanban`;
+  const app = `${APP_URL}/?task=${t.id}#/queues`;
   return frontmatter({
     tm_task: t.id, status: STATUS_NAMES[t.status] || String(t.status), responsible: t.responsible_name, group: t.group_name,
     deadline: t.deadline, b24_url: b24, tm_url: app,
