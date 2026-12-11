@@ -4,26 +4,248 @@ import { callResult } from './bitrix.ts';
 import { refreshTask } from './sync.ts';
 import { runRulesFor } from './alerts.ts';
 import { emit } from './bus.ts';
+import { ScopeError } from './scope.ts';
 import {
   ABSENCE_NAMES, absencesOf, absentDays, addDays, daysIn, isYmd, mskIso, mskParts, nextWorkday, todayYmd, type Absence,
 } from './calendar.ts';
 
 export const absencesApi = Router();
 
-class BadRequest extends Error {
-  status = 400;
+class BadRequest extends ScopeError {
+  constructor(message: string) {
+    super(400, message);
+  }
 }
 
 const TYPES = Object.keys(ABSENCE_NAMES);
 const uid = (req: any) => req.user.id as number;
 
-/** Отгулы: выдано / использовано (календарные дни отгулов, границы включены) / остаток — может быть отрицательным */
-export function dayoffStats(userId: number, empId: number) {
-  const granted = q.get<{ g: number }>('SELECT dayoff_granted AS g FROM employees WHERE user_id = ? AND id = ?', userId, empId)?.g ?? 0;
+export interface DayoffStats {
+  granted: number;
+  used: number;
+  left: number;
+  to_work: number;
+  open_grants: number;
+  legacy_granted: number;
+}
+
+export interface DayoffWorkoff {
+  id: number;
+  grant_id: number;
+  days: number;
+  worked_on: string;
+  comment: string | null;
+  created_at: string;
+}
+
+export interface DayoffGrant {
+  id: number;
+  employee_id: number;
+  days: number;
+  granted_on: string;
+  comment: string | null;
+  created_at: string;
+  worked: number;
+  remaining: number;
+  status: 'open' | 'closed';
+  workoffs: DayoffWorkoff[];
+}
+
+interface GrantRow {
+  id: number;
+  user_id: number;
+  employee_id: number;
+  days: number;
+  granted_on: string;
+  comment: string | null;
+  client_op_id: string | null;
+  created_at: string;
+}
+
+interface WorkoffRow {
+  id: number;
+  user_id: number;
+  grant_id: number;
+  days: number;
+  worked_on: string;
+  comment: string | null;
+  client_op_id: string | null;
+  created_at: string;
+}
+
+export const roundHalf = (n: number) => Math.round(n * 2) / 2 || 0;
+
+export function parseHalfDays(raw: unknown): number {
+  if (
+    raw === null
+    || raw === undefined
+    || typeof raw === 'boolean'
+    || typeof raw === 'object'
+    || (typeof raw === 'string' && !raw.trim())
+  ) {
+    throw new BadRequest('Укажите количество дней (шаг 0.5)');
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0 || n > 365 || Math.abs(n * 2 - Math.round(n * 2)) >= 1e-9) {
+    throw new BadRequest('Количество дней должно быть от 0.5 до 365 с шагом 0.5');
+  }
+  return roundHalf(n);
+}
+
+const normalizeOpId = (raw: unknown): string | null =>
+  typeof raw === 'string' ? raw.trim().slice(0, 128) || null : null;
+
+const cleanComment = (raw: unknown): string | null => String(raw || '').trim().slice(0, 500) || null;
+
+function parseId(raw: unknown, label = 'записи'): number {
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) throw new BadRequest(`Некорректный ID ${label}`);
+  return n;
+}
+
+/** Отгулы: выдано / использовано (календарные дни отгулов, границы включены) / доступно / к отработке */
+export function dayoffStats(userId: number, empId: number): DayoffStats {
+  const legacy_granted = q.get<{ g: number }>('SELECT dayoff_granted AS g FROM employees WHERE user_id = ? AND id = ?', userId, empId)?.g ?? 0;
+  const grantRows = q.all<{ days: number; worked: number }>(
+    `SELECT g.days, COALESCE(SUM(w.days), 0) AS worked
+     FROM dayoff_grants g
+     LEFT JOIN dayoff_workoffs w ON w.grant_id = g.id AND w.user_id = g.user_id
+     WHERE g.user_id = ? AND g.employee_id = ?
+     GROUP BY g.id`,
+    userId,
+    empId,
+  );
+  let journalGranted = 0;
+  let to_work = 0;
+  let open_grants = 0;
+  for (const g of grantRows) {
+    journalGranted += g.days;
+    const remaining = roundHalf(Math.max(0, g.days - roundHalf(g.worked)));
+    to_work = roundHalf(to_work + remaining);
+    if (remaining > 0) open_grants++;
+  }
+  const granted = roundHalf(legacy_granted + journalGranted);
   const used = q
     .all<Absence>("SELECT * FROM absences WHERE user_id = ? AND employee_id = ? AND type = 'dayoff'", userId, empId)
     .reduce((n, a) => n + daysIn(a.date_from, a.date_to).length, 0);
-  return { granted, used, left: granted - used };
+  return {
+    granted,
+    used,
+    left: roundHalf(granted - used),
+    to_work,
+    open_grants,
+    legacy_granted,
+  };
+}
+
+const toWorkoff = (w: WorkoffRow): DayoffWorkoff => ({
+  id: w.id,
+  grant_id: w.grant_id,
+  days: w.days,
+  worked_on: w.worked_on,
+  comment: w.comment,
+  created_at: w.created_at,
+});
+
+function buildGrant(g: GrantRow, workoffs: DayoffWorkoff[]): DayoffGrant {
+  const worked = roundHalf(workoffs.reduce((sum, w) => sum + w.days, 0));
+  const remaining = roundHalf(Math.max(0, g.days - worked));
+  return {
+    id: g.id,
+    employee_id: g.employee_id,
+    days: g.days,
+    granted_on: g.granted_on,
+    comment: g.comment,
+    created_at: g.created_at,
+    worked,
+    remaining,
+    status: remaining === 0 ? 'closed' : 'open',
+    workoffs,
+  };
+}
+
+function hydrateGrant(userId: number, grantRow: GrantRow): DayoffGrant {
+  const workoffs = q
+    .all<WorkoffRow>(
+      'SELECT * FROM dayoff_workoffs WHERE user_id = ? AND grant_id = ? ORDER BY worked_on ASC, id ASC',
+      userId,
+      grantRow.id,
+    )
+    .map(toWorkoff);
+  return buildGrant(grantRow, workoffs);
+}
+
+function hydrateGrants(userId: number, grantRows: GrantRow[]): DayoffGrant[] {
+  if (!grantRows.length) return [];
+  const ids = grantRows.map((g) => g.id);
+  const ph = ids.map(() => '?').join(',');
+  const workoffs = q.all<WorkoffRow>(
+    `SELECT * FROM dayoff_workoffs WHERE user_id = ? AND grant_id IN (${ph}) ORDER BY worked_on ASC, id ASC`,
+    userId,
+    ...ids,
+  );
+  const byGrant = new Map<number, DayoffWorkoff[]>();
+  for (const w of workoffs) {
+    const list = byGrant.get(w.grant_id) ?? [];
+    list.push(toWorkoff(w));
+    byGrant.set(w.grant_id, list);
+  }
+  return grantRows.map((g) => buildGrant(g, byGrant.get(g.id) ?? []));
+}
+
+/** Выдать отгул сотруднику и вернуть созданную (или идемпотентную) запись + обновлённую статистику */
+export function createDayoffGrant(
+  userId: number,
+  empId: number,
+  input: { days?: unknown; granted_on?: unknown; comment?: unknown; client_op_id?: unknown } = {},
+): { grant: DayoffGrant; stats: DayoffStats } {
+  const res = q.tx(() => {
+    if (!q.get('SELECT id FROM employees WHERE user_id = ? AND id = ?', userId, empId)) {
+      throw new BadRequest('Сотрудник не найден');
+    }
+    const days = parseHalfDays(input.days);
+    const rawDate = input.granted_on;
+    const grantedOn = rawDate === undefined || rawDate === null || rawDate === '' ? todayYmd() : rawDate;
+    if (!isYmd(grantedOn)) throw new BadRequest('Укажите корректную дату выдачи');
+    const comment = cleanComment(input.comment);
+    const opId = normalizeOpId(input.client_op_id);
+
+    if (opId) {
+      const existing = q.get<GrantRow>(
+        'SELECT * FROM dayoff_grants WHERE user_id = ? AND client_op_id = ?',
+        userId,
+        opId,
+      );
+      if (existing) {
+        if (existing.employee_id !== empId) {
+          throw new BadRequest('Операция с таким ключом уже выполнена для другого сотрудника');
+        }
+        return {
+          created: false,
+          grant: hydrateGrant(userId, existing),
+          stats: dayoffStats(userId, empId),
+        };
+      }
+    }
+
+    const r = q.run(
+      'INSERT INTO dayoff_grants(user_id, employee_id, days, granted_on, comment, client_op_id) VALUES(?,?,?,?,?,?)',
+      userId,
+      empId,
+      days,
+      grantedOn,
+      comment,
+      opId,
+    );
+    const row = q.get<GrantRow>('SELECT * FROM dayoff_grants WHERE id = ?', Number(r.lastInsertRowid))!;
+    return {
+      created: true,
+      grant: hydrateGrant(userId, row),
+      stats: dayoffStats(userId, empId),
+    };
+  });
+  if (res.created) emit({ type: 'tasks', ids: [] });
+  return { grant: res.grant, stats: res.stats };
 }
 
 /** Текущее и ближайшее (в пределах 30 дней) отсутствие сотрудника */
@@ -246,6 +468,124 @@ absencesApi.post('/absences/import', (req, res) => {
     emit({ type: 'tasks', ids: [] });
   }
   res.json({ results, created: dry ? 0 : accepted.length });
+});
+
+absencesApi.get('/dayoff-grants', (req, res) => {
+  const u = uid(req);
+  const rawEmp = req.query.employee_id;
+  const empId = rawEmp !== undefined && rawEmp !== '' ? parseId(rawEmp, 'сотрудника') : null;
+  const rawStatus = typeof req.query.status === 'string' && req.query.status ? req.query.status : 'all';
+  if (!['open', 'closed', 'all'].includes(rawStatus)) {
+    throw new BadRequest('Некорректный статус фильтра');
+  }
+  const rows = empId
+    ? q.all<GrantRow>(
+        'SELECT * FROM dayoff_grants WHERE user_id = ? AND employee_id = ? ORDER BY granted_on DESC, id DESC',
+        u,
+        empId,
+      )
+    : q.all<GrantRow>('SELECT * FROM dayoff_grants WHERE user_id = ? ORDER BY granted_on DESC, id DESC', u);
+  const hydrated = hydrateGrants(u, rows);
+  res.json(rawStatus === 'all' ? hydrated : hydrated.filter((g) => g.status === rawStatus));
+});
+
+absencesApi.post('/employees/:id/dayoff-grants', (req, res) => {
+  const empId = parseId(req.params.id, 'сотрудника');
+  res.json(createDayoffGrant(uid(req), empId, req.body || {}));
+});
+
+absencesApi.delete('/dayoff-grants/:id', (req, res) => {
+  const u = uid(req);
+  const grantId = parseId(req.params.id, 'выдачи');
+  const stats = q.tx(() => {
+    const grant = q.get<GrantRow>('SELECT * FROM dayoff_grants WHERE id = ? AND user_id = ?', grantId, u);
+    if (!grant) throw new BadRequest('Выдача отгула не найдена');
+    q.run('DELETE FROM dayoff_grants WHERE id = ? AND user_id = ?', grantId, u);
+    return dayoffStats(u, grant.employee_id);
+  });
+  emit({ type: 'tasks', ids: [] });
+  res.json({ ok: true, stats });
+});
+
+absencesApi.post('/dayoff-grants/:id/workoffs', (req, res) => {
+  const u = uid(req);
+  const grantId = parseId(req.params.id, 'выдачи');
+  const body = req.body || {};
+  const resTx = q.tx(() => {
+    const grantRow = q.get<GrantRow>('SELECT * FROM dayoff_grants WHERE id = ? AND user_id = ?', grantId, u);
+    if (!grantRow) throw new BadRequest('Выдача отгула не найдена');
+
+    const days = parseHalfDays(body.days);
+    if (!isYmd(body.worked_on)) throw new BadRequest('Укажите дату отработки');
+    const comment = cleanComment(body.comment);
+    const opId = normalizeOpId(body.client_op_id);
+
+    if (opId) {
+      const existing = q.get<WorkoffRow>(
+        'SELECT * FROM dayoff_workoffs WHERE user_id = ? AND client_op_id = ?',
+        u,
+        opId,
+      );
+      if (existing) {
+        if (existing.grant_id !== grantId) {
+          throw new BadRequest('Операция с таким ключом уже привязана к другой выдаче');
+        }
+        return {
+          created: false,
+          workoff: toWorkoff(existing),
+          grant: hydrateGrant(u, grantRow),
+          stats: dayoffStats(u, grantRow.employee_id),
+        };
+      }
+    }
+
+    const workedSum = q.get<{ s: number }>(
+      'SELECT COALESCE(SUM(days), 0) AS s FROM dayoff_workoffs WHERE user_id = ? AND grant_id = ?',
+      u,
+      grantId,
+    )!.s;
+    const remaining = roundHalf(Math.max(0, grantRow.days - roundHalf(workedSum)));
+    if (days > remaining + 1e-9) {
+      throw new BadRequest(`Нельзя отметить больше остатка к отработке: ${remaining}`);
+    }
+
+    const r = q.run(
+      'INSERT INTO dayoff_workoffs(user_id, grant_id, days, worked_on, comment, client_op_id) VALUES(?,?,?,?,?,?)',
+      u,
+      grantId,
+      days,
+      body.worked_on,
+      comment,
+      opId,
+    );
+    const row = q.get<WorkoffRow>('SELECT * FROM dayoff_workoffs WHERE id = ?', Number(r.lastInsertRowid))!;
+    return {
+      created: true,
+      workoff: toWorkoff(row),
+      grant: hydrateGrant(u, grantRow),
+      stats: dayoffStats(u, grantRow.employee_id),
+    };
+  });
+  if (resTx.created) emit({ type: 'tasks', ids: [] });
+  res.json({ workoff: resTx.workoff, grant: resTx.grant, stats: resTx.stats });
+});
+
+absencesApi.delete('/dayoff-workoffs/:id', (req, res) => {
+  const u = uid(req);
+  const workoffId = parseId(req.params.id, 'отработки');
+  const resTx = q.tx(() => {
+    const workoff = q.get<WorkoffRow>('SELECT * FROM dayoff_workoffs WHERE id = ? AND user_id = ?', workoffId, u);
+    if (!workoff) throw new BadRequest('Отработка не найдена');
+    const grantRow = q.get<GrantRow>('SELECT * FROM dayoff_grants WHERE id = ? AND user_id = ?', workoff.grant_id, u);
+    if (!grantRow) throw new BadRequest('Выдача отгула не найдена');
+    q.run('DELETE FROM dayoff_workoffs WHERE id = ? AND user_id = ?', workoffId, u);
+    return {
+      grant: hydrateGrant(u, grantRow),
+      stats: dayoffStats(u, grantRow.employee_id),
+    };
+  });
+  emit({ type: 'tasks', ids: [] });
+  res.json({ ok: true, grant: resTx.grant, stats: resTx.stats });
 });
 
 absencesApi.use((err: any, _req: any, res: any, next: any) => (err instanceof BadRequest ? res.status(400).json({ error: err.message }) : next(err)));

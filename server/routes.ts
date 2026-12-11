@@ -4,7 +4,7 @@ import { call, callResult, BitrixError, PORTAL_URL } from './bitrix.ts';
 import { runSync, refreshTask, forgetTask, publicSyncState, syncState, STATUS_NAMES } from './sync.ts';
 import { runRulesFor } from './alerts.ts';
 import { bus } from './bus.ts';
-import { absencesApi, absenceInfo, dayoffStats } from './absences.ts';
+import { absencesApi, absenceInfo, createDayoffGrant, dayoffStats } from './absences.ts';
 import { notifyApi } from './notify.ts';
 import { notesApi } from './notes.ts';
 import { departmentsApi } from './departments.ts';
@@ -133,14 +133,29 @@ api.put('/employees/:id', (req, res) => {
   res.json({ ...emp, lead_departments: leadDepartmentsOf(u, id) });
 });
 
-/** Выдать/списать дни отгула (delta может быть отрицательной) */
+/** Выдать/списать дни отгула (delta > 0 создаёт выдачу в журнале, delta < 0 корректирует начальный баланс) */
 api.post('/employees/:id/dayoffs', (req, res) => {
   const id = int(req.params.id);
-  assertEmployee(uid(req), id);
-  const delta = Number(req.body?.delta);
+  const u = uid(req);
+  assertEmployee(u, id);
+  const raw = req.body?.delta;
+  if (
+    raw === null
+    || raw === undefined
+    || typeof raw === 'boolean'
+    || typeof raw === 'object'
+    || (typeof raw === 'string' && !raw.trim())
+  ) {
+    throw new HttpError(400, 'Укажите количество дней');
+  }
+  const delta = Number(raw);
   if (!Number.isFinite(delta) || delta === 0) throw new HttpError(400, 'Укажите количество дней');
-  q.run('UPDATE employees SET dayoff_granted = dayoff_granted + ? WHERE user_id = ? AND id = ?', delta, uid(req), id);
-  res.json(dayoffStats(uid(req), id));
+  if (delta > 0) {
+    const { stats } = createDayoffGrant(u, id, { days: delta });
+    return res.json(stats);
+  }
+  q.run('UPDATE employees SET dayoff_granted = dayoff_granted + ? WHERE user_id = ? AND id = ?', delta, u, id);
+  res.json(dayoffStats(u, id));
 });
 
 /** Порядок сотрудников на экране */
