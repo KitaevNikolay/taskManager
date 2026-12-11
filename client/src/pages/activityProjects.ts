@@ -175,3 +175,22 @@ export function projectReportView(report: ActivityReport, projectKey: string): A
 
   return { ...report, tasks, totals, daily };
 }
+
+/**
+ * Палитра различимых цветов для графиков активности без ограничения в 8 слотов:
+ * 24 подобранных контрастных оттенка (читаются в светлой и тёмной темах), далее — золотой угол HSL.
+ */
+const EMPLOYEE_PALETTE = [
+  '#3b82f6', '#ef6c35', '#10b981', '#eab308', '#ec4899', '#8b5cf6', '#06b6d4', '#ef4444',
+  '#84cc16', '#f97316', '#14b8a6', '#a855f7', '#0ea5e9', '#f43f5e', '#22c55e', '#d946ef',
+  '#6366f1', '#f59e0b', '#2dd4bf', '#fb7185', '#38bdf8', '#a3e635', '#c084fc', '#fb923c',
+];
+
+export function employeeColor(index: number): string {
+  const safe = index >= 0 ? index : 0;
+  if (safe < EMPLOYEE_PALETTE.length) return EMPLOYEE_PALETTE[safe];
+  const hue = Math.round((safe * 137.508) % 360);
+  const sat = safe % 2 === 0 ? 68 : 58;
+  const light = safe % 3 === 0 ? 54 : safe % 3 === 1 ? 62 : 46;
+  return `hsl(${hue}, ${sat}%, ${light}%)`;
+}

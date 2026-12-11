@@ -8,6 +8,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { api, departmentOf, fmtDate, taskState, toYmd, type Employee, type QueueProject, type Task } from '../api';
 import { useApp } from '../App';
 import { Avatar, TaskCard } from '../components/TaskCard';
+import { SearchSelect, type SearchOption } from '../components/SearchSelect';
 import { TaskBoard } from './Kanban';
 import { AbsenceBadge } from '../components/AbsenceBadge';
 import { DistributeView, LoadView, teamOf } from './QueuesLoad';
@@ -139,6 +140,41 @@ export function QueuesPage() {
   const showProjectSelect = Boolean(
     allProjectOptions.length || project !== null || queues?.some((q) => q.tasks.length > 0),
   );
+  const projectSelectOptions = useMemo<SearchOption[]>(() => {
+    const useGroups = connectedProjects.length > 0 && externalProjects.length > 0;
+    const out: SearchOption[] = [{ value: '', label: 'Все проекты' }];
+    for (const p of connectedProjects) {
+      out.push({
+        value: String(p.group_id),
+        label: p.title,
+        color: p.color,
+        group: useGroups ? 'Отделы' : undefined,
+        sub: p.open_count ? `${p.open_count}` : undefined,
+      });
+    }
+    for (const p of externalProjects) {
+      out.push({
+        value: String(p.group_id),
+        label: p.title,
+        group: useGroups ? 'Проекты из задач' : undefined,
+        sub: `${p.open_count}`,
+      });
+    }
+    if (project !== null && project > 0 && !allProjectOptions.some((p) => p.group_id === project)) {
+      out.push({ value: String(project), label: projectLabel(project) });
+    }
+    out.push({ value: '0', label: 'Без проекта' });
+    return out;
+  }, [connectedProjects, externalProjects, allProjectOptions, project, meta, queues]); // eslint-disable-line react-hooks/exhaustive-deps
+  const employeeKanbanOptions = useMemo<SearchOption[]>(() => [
+    ...employees.map((x) => ({
+      value: String(x.id),
+      label: x.name,
+      sub: x.department || x.position || undefined,
+      badge: x.lead_departments?.length ? 'РП' : undefined,
+      keywords: [x.position, x.department].filter(Boolean).join(' '),
+    })),
+  ], [employees]);
 
   const emp = employees.find((e) => e.id === selected);
   if (emp) {
@@ -170,51 +206,31 @@ export function QueuesPage() {
         </div>
         <div className="toolbar">
           {showProjectSelect && (
-            <select
-              value={project ?? ''}
-              onChange={(e) => pickProject(e.target.value === '' ? null : Number(e.target.value))}
+            <SearchSelect
+              value={project !== null ? String(project) : ''}
+              options={projectSelectOptions}
+              onChange={(v) => pickProject(v === '' ? null : Number(v))}
+              clearValue=""
+              placeholder="Все проекты"
+              searchPlaceholder="Поиск проекта…"
+              ariaLabel="Фильтр по проекту"
               title="Показать очередь по проекту: только задачи этого проекта"
-            >
-              <option value="">Все проекты</option>
-              {connectedProjects.length > 0 && externalProjects.length > 0 ? (
-                <>
-                  <optgroup label="Отделы">
-                    {connectedProjects.map((p) => (
-                      <option key={p.group_id} value={p.group_id}>
-                        {p.title}{p.open_count ? ` (${p.open_count})` : ''}
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="Проекты из задач">
-                    {externalProjects.map((p) => (
-                      <option key={p.group_id} value={p.group_id}>
-                        {p.title} ({p.open_count})
-                      </option>
-                    ))}
-                  </optgroup>
-                </>
-              ) : (
-                allProjectOptions.map((p) => (
-                  <option key={p.group_id} value={p.group_id}>
-                    {p.title}{p.open_count ? ` (${p.open_count})` : ''}
-                  </option>
-                ))
-              )}
-              {project !== null && project > 0 && !allProjectOptions.some((p) => p.group_id === project) && (
-                <option value={project}>{projectLabel(project)}</option>
-              )}
-              <option value="0">Без проекта</option>
-            </select>
+            />
           )}
           {project !== null && (
             <span className="chip accent" title="Очередь показана только по этому проекту">
               {projectLabel(project)}
             </span>
           )}
-          <select value="" onChange={(e) => e.target.value && select(Number(e.target.value))} title="Открыть канбан сотрудника">
-            <option value="">Канбан сотрудника…</option>
-            {employees.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-          </select>
+          <SearchSelect
+            value=""
+            options={employeeKanbanOptions}
+            onChange={(v) => v && select(Number(v))}
+            placeholder="Канбан сотрудника…"
+            searchPlaceholder="Поиск сотрудника…"
+            ariaLabel="Открыть канбан сотрудника"
+            title="Открыть канбан сотрудника"
+          />
         </div>
       </div>
       {!queues ? (

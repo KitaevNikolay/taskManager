@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ActTask, ActivityReport, Department } from '../client/src/api.ts';
 import {
+  employeeColor,
   filterTasksByProject,
   groupActivityByProject,
   projectKeyOf,
@@ -312,4 +313,13 @@ test('filterTasksByProject and projectReportView filter tasks and recompute tota
   assert.deepEqual(viewNone.totals[3], { seconds: 7200, entries: 1, status: 0, stage: 0, other: 0, tasks: 1 });
   assert.deepEqual(viewNone.totals[1], { seconds: 0, entries: 0, status: 0, stage: 0, other: 0, tasks: 0 });
   assert.deepEqual(viewNone.daily, { 3: { '2026-12-01': 7200 } });
+});
+
+test('employeeColor returns unique distinct colors for 32+ employees without falling back to grey', () => {
+  const colors = Array.from({ length: 32 }, (_, i) => employeeColor(i));
+  assert.equal(new Set(colors).size, 32);
+  for (const c of colors) {
+    assert.ok(!c.includes('s-other'), `unexpected grey fallback: ${c}`);
+    assert.match(c, /^(#[0-9a-f]{6}|hsl\(\d+,\s*\d+%,\s*\d+%\))$/i);
+  }
 });

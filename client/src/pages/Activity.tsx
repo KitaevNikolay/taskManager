@@ -7,8 +7,9 @@ import {
 } from '../api';
 import { useApp } from '../App';
 import { DepartmentDot } from '../components/Departments';
+import { SearchSelect, type SearchOption } from '../components/SearchSelect';
 import { Avatar } from '../components/TaskCard';
-import { groupActivityByProject, projectReportView, resolveTaskProject } from './activityProjects';
+import { employeeColor, groupActivityByProject, projectReportView, resolveTaskProject } from './activityProjects';
 
 type Preset = 'lastWeek' | 'week' | 'lastMonth' | 'month' | 'custom';
 const PRESETS: { id: Preset; label: string }[] = [
@@ -45,9 +46,8 @@ function ruTasks(n: number) {
 
 const KIND_LABEL: Record<ActKind, string> = { time: 'Учёт времени', status: 'Статус', stage: 'Стадия', new: 'Создание', other: 'Изменение' };
 
-// Цвет сотрудника — по его месту в общем списке, а не в отчёте: при смене фильтра цвета не «переезжают».
-// Палитра на 8 цветов; девятый и дальше — серые «прочие».
-const SLOTS = 8;
+// Порог компактного отображения легенды (все сотрудники имеют свой уникальный цвет из employeeColor)
+const LEGEND_LIMIT = 10;
 
 /** Круглые деления оси: 0, шаг 1/2/5×10ⁿ */
 function niceTicks(max: number, count = 4) {
@@ -98,14 +98,28 @@ function TipRows({ title, total, rows }: { title: string; total?: number; rows: 
 
 interface Series { emps: number[]; color: (id: number) => string; name: (id: number) => string }
 
-function Legend({ emps, color, name }: Series) {
-  if (emps.length < 2) return null;
-  const shown = emps.filter((_, i) => i < SLOTS);
-  const rest = emps.length - shown.length;
+function Legend({ emps, color, name, totals }: Series & { totals: ActivityReport['totals'] }) {
+  const [expanded, setExpanded] = useState(false);
+  const active = useMemo(
+    () => emps.filter((e) => (totals[e]?.seconds || 0) > 0).sort((a, b) => (totals[b]?.seconds || 0) - (totals[a]?.seconds || 0)),
+    [emps, totals],
+  );
+  if (active.length < 2) return null;
+  const shown = expanded ? active : active.slice(0, LEGEND_LIMIT);
+  const rest = active.length - shown.length;
   return (
     <div className="viz-legend">
       {shown.map((e) => <span key={e}><i style={{ background: color(e) }} />{name(e)}</span>)}
-      {rest > 0 && <span><i style={{ background: 'var(--s-other)' }} />Другие ({rest})</span>}
+      {rest > 0 && (
+        <button type="button" className="viz-legend-more" onClick={() => setExpanded(true)}>
+          + ещё {rest}
+        </button>
+      )}
+      {expanded && active.length > LEGEND_LIMIT && (
+        <button type="button" className="viz-legend-more" onClick={() => setExpanded(false)}>
+          Свернуть
+        </button>
+      )}
     </div>
   );
 }
@@ -273,6 +287,7 @@ export function ActivityPage() {
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('tasks');
   const [data, setData] = useState<ActivityReport | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<Set<number>>(new Set());
@@ -281,18 +296,23 @@ export function ActivityPage() {
   const reqId = useRef(0);
   const [from, to] = range;
   const valid = !!from && !!to && from <= to;
-  const departments = meta?.departments || [];
+  const departments = useMemo(() => meta?.departments || [], [meta]);
+  const currentKey = `${from}|${to}|${emp ?? ''}`;
+  const dirty = data !== null && loadedKey !== currentKey;
 
-  const load = (refresh = false) => {
-    if (!valid) return;
+  const load = (refresh = false, empOverride?: number | null) => {
+    if (!valid || !employees.length) return;
+    const targetEmp = empOverride !== undefined ? empOverride : emp;
+    const key = `${from}|${to}|${targetEmp ?? ''}`;
     const id = ++reqId.current;
     setLoading(true);
     setError('');
     api
-      .get<ActivityReport>(`/activity?from=${from}&to=${to}${emp ? `&employee=${emp}` : ''}${refresh ? '&refresh=1' : ''}`)
+      .get<ActivityReport>(`/activity?from=${from}&to=${to}${targetEmp ? `&employee=${targetEmp}` : ''}${refresh ? '&refresh=1' : ''}`)
       .then((r) => {
         if (id === reqId.current) {
           setData(r);
+          setLoadedKey(key);
           setOpen(new Set());
           setCollapsedProjects(new Set());
         }
@@ -300,7 +320,6 @@ export function ActivityPage() {
       .catch((e) => { if (id === reqId.current) setError(e.message); })
       .finally(() => { if (id === reqId.current) setLoading(false); });
   };
-  useEffect(() => load(), [from, to, emp]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pickPreset = (p: Preset) => {
     setPreset(p);
@@ -326,10 +345,27 @@ export function ActivityPage() {
 
   const byId = useMemo(() => new Map(employees.map((e, i) => [e.id, { e, i }])), [employees]);
   const name = (id: number) => byId.get(id)?.e.name || `#${id}`;
-  const color = (id: number) => {
-    const i = byId.get(id)?.i ?? -1;
-    return i >= 0 && i < SLOTS ? `var(--s${i + 1})` : 'var(--s-other)';
-  };
+  const color = (id: number) => employeeColor(byId.get(id)?.i ?? (Math.abs(id) % 24));
+  const empOptions = useMemo<SearchOption[]>(() => [
+    { value: '', label: `Все сотрудники (${employees.length})` },
+    ...employees.map((e: Employee) => ({
+      value: String(e.id),
+      label: e.name,
+      sub: e.department || e.position || undefined,
+      badge: e.lead_departments?.length ? 'РП' : undefined,
+      keywords: [e.position, e.department, ...(e.lead_departments?.map((d) => d.title) || [])].filter(Boolean).join(' '),
+    })),
+  ], [employees]);
+  const projectOptions = useMemo<SearchOption[]>(() => [
+    { value: 'all', label: `Все проекты (${allProjectGroups.length})` },
+    ...allProjectGroups.map((g) => ({
+      value: g.key,
+      label: g.title,
+      color: g.color,
+      sub: `${g.tasks.length} зад.`,
+      keywords: g.leadName || undefined,
+    })),
+  ], [allProjectGroups]);
   const leadBadge = (id: number) => {
     const deps = byId.get(id)?.e.lead_departments;
     if (!deps?.length) return null;
@@ -461,22 +497,36 @@ export function ActivityPage() {
         ) : (
           <span className="muted nums">{fmtYmd(from)} — {fmtYmd(to)}</span>
         )}
-        <select value={emp ?? ''} onChange={(e) => setEmp(Number(e.target.value) || null)}>
-          <option value="">Все сотрудники</option>
-          {employees.map((e: Employee) => <option key={e.id} value={e.id}>{e.name}</option>)}
-        </select>
+        <SearchSelect
+          value={emp ? String(emp) : ''}
+          options={empOptions}
+          onChange={(v) => setEmp(v ? Number(v) : null)}
+          clearValue=""
+          placeholder="Все сотрудники"
+          searchPlaceholder="Поиск сотрудника, отдела…"
+          ariaLabel="Фильтр по сотруднику"
+        />
         {data && (
-          <select value={effectiveProjectFilter} onChange={(e) => setProjectFilter(e.target.value)} aria-label="Фильтр по проекту">
-            <option value="all">Все проекты</option>
-            {allProjectGroups.map((g) => (
-              <option key={g.key} value={g.key}>{g.title} ({g.tasks.length})</option>
-            ))}
-          </select>
+          <SearchSelect
+            value={effectiveProjectFilter}
+            options={projectOptions}
+            onChange={setProjectFilter}
+            clearValue="all"
+            placeholder="Все проекты"
+            searchPlaceholder="Поиск проекта…"
+            ariaLabel="Фильтр по проекту"
+          />
         )}
         <span className="act-filters-right">
           {loading && <span className="muted small">Собираю данные из Битрикс24…</span>}
           {data && !loading && <span className="muted small" title="Отчёт кешируется: прошедший период — на 30 мин, текущий — на 3 мин">данные на {fmtDateTime(data.generatedAt)}</span>}
-          <button className="btn sm" onClick={() => load(true)} disabled={loading || !valid}>Обновить</button>
+          {(!data || dirty) ? (
+            <button className="btn primary sm" onClick={() => load(false)} disabled={loading || !valid || !employees.length}>
+              {loading ? 'Собираю…' : 'Собрать отчёт'}
+            </button>
+          ) : (
+            <button className="btn sm" onClick={() => load(true)} disabled={loading || !valid || !employees.length}>Обновить</button>
+          )}
           <button className="btn sm" disabled={!viewData || loading} onClick={() => viewData && exportXlsx({ ...viewData, employees: emps }, name, departments).catch((e) => toast(e.message, 'error'))}>XLSX</button>
         </span>
       </div>
@@ -484,6 +534,24 @@ export function ActivityPage() {
       {!valid && <div className="form-hint">Начало периода должно быть не позже окончания</div>}
       {error && <div className="card danger-text">{error}</div>}
       {!employees.length && <div className="card muted">Добавьте сотрудников на странице «Сотрудники» — отчёт строится по ним</div>}
+
+      {!data && !loading && employees.length > 0 && (
+        <div className="card act-empty">
+          <p className="muted">
+            Выберите период и сотрудника (или оставьте <b>«Все сотрудники»</b>) и запустите сбор отчёта вручную — так страница не нагружает Битрикс24 при каждом открытии.
+          </p>
+          <button className="btn primary" onClick={() => load(false)} disabled={!valid}>
+            Собрать отчёт{emp ? `: ${name(emp)}` : ` по всем (${employees.length} чел.)`}
+          </button>
+        </div>
+      )}
+
+      {dirty && data && !loading && (
+        <div className="act-dirty-bar">
+          <span>Параметры фильтра изменены — показан предыдущий отчёт ({fmtYmd(data.from)} — {fmtYmd(data.to)}).</span>
+          <button className="btn primary sm" onClick={() => load(false)} disabled={!valid}>Собрать отчёт</button>
+        </div>
+      )}
 
       {viewData && (
         <div className={`act-body ${loading ? 'stale' : ''}`}>
@@ -497,7 +565,7 @@ export function ActivityPage() {
 
           <div className="act-charts">
             <div className="card">
-              <div className="viz-head"><h3>Часы по дням</h3><Legend {...series} /></div>
+              <div className="viz-head"><h3>Часы по дням</h3><Legend {...series} totals={viewData.totals} /></div>
               <DayChart key={`${viewData.generatedAt}:${effectiveProjectFilter}`} days={viewData.days} daily={viewData.daily} {...series} />
             </div>
             <div className="card">
@@ -529,7 +597,7 @@ export function ActivityPage() {
                         <td className="nums">{t.tasks || <span className="muted">—</span>}</td>
                         <td className="nums">{t.entries || <span className="muted">—</span>}</td>
                         <Counts c={t} />
-                        <td className="actions"><button className="btn ghost sm" onClick={() => setEmp(e)}>Подробнее</button></td>
+                        <td className="actions"><button className="btn ghost sm" onClick={() => { setEmp(e); load(false, e); }}>Подробнее</button></td>
                       </tr>
                     );
                   })}
