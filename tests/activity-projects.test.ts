@@ -323,3 +323,49 @@ test('employeeColor returns unique distinct colors for 32+ employees without fal
     assert.match(c, /^(#[0-9a-f]{6}|hsl\(\d+,\s*\d+%,\s*\d+%\))$/i);
   }
 });
+
+test('filterTasksByProject and projectReportView support array of multiple project keys', () => {
+  const t1 = makeActTask({
+    id: 1,
+    groupId: 10,
+    group: 'Маркетинг',
+    seconds: 3600,
+    perEmp: { 1: { seconds: 3600, entries: 1, status: 0, stage: 0, other: 0 } },
+    events: [{ at: '2026-12-02T10:00:00+03:00', emp: 1, kind: 'time', seconds: 3600, text: '' }],
+  });
+  const t2 = makeActTask({
+    id: 2,
+    groupId: 20,
+    group: 'Дизайн',
+    seconds: 1800,
+    perEmp: { 2: { seconds: 1800, entries: 1, status: 0, stage: 0, other: 0 } },
+    events: [{ at: '2026-12-02T11:00:00+03:00', emp: 2, kind: 'time', seconds: 1800, text: '' }],
+  });
+  const t3 = makeActTask({
+    id: 3,
+    groupId: null,
+    group: null,
+    seconds: 900,
+    perEmp: { 1: { seconds: 900, entries: 1, status: 0, stage: 0, other: 0 } },
+    events: [{ at: '2026-12-02T12:00:00+03:00', emp: 1, kind: 'time', seconds: 900, text: '' }],
+  });
+  const report: ActivityReport = {
+    from: '2026-12-01',
+    to: '2026-12-03',
+    generatedAt: '2026-12-03T12:00:00Z',
+    employees: [1, 2],
+    days: ['2026-12-01', '2026-12-02', '2026-12-03'],
+    daily: { 1: { '2026-12-02': 4500 }, 2: { '2026-12-02': 1800 } },
+    totals: {
+      1: { seconds: 4500, entries: 2, status: 0, stage: 0, other: 0, tasks: 2 },
+      2: { seconds: 1800, entries: 1, status: 0, stage: 0, other: 0, tasks: 1 },
+    },
+    tasks: [t1, t2, t3],
+  };
+
+  assert.equal(projectReportView(report, []), report);
+  const multi = projectReportView(report, ['g:10', 'none']);
+  assert.deepEqual(multi.tasks.map((t) => t.id), [1, 3]);
+  assert.equal(multi.totals[1].seconds, 4500);
+  assert.equal(multi.totals[2].seconds, 0);
+});

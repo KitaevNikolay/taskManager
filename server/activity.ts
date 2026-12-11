@@ -115,13 +115,14 @@ export async function buildReport(
   empIds: number[],
   from: string,
   to: string,
-  projectGroupId?: number,
+  projectGroupIds?: number[],
 ): Promise<ActivityReport> {
   const fromIso = mskIso(from, '00:00:00');
   const toIso = mskIso(addDays(to, 1), '00:00:00');
   const fromMs = Date.parse(fromIso);
   const toMs = Date.parse(toIso);
   const emps = new Set(empIds);
+  const projSet = projectGroupIds && projectGroupIds.length ? new Set(projectGroupIds) : null;
 
   const elapsedAll = await fetchElapsed(empIds, fromIso, toIso);
 
@@ -131,12 +132,16 @@ export async function buildReport(
     return raw > 0 ? raw : 0;
   };
 
-  // Задачи-кандидаты: при фильтре по конкретной группе Б24 делаем один запрос по GROUP_ID вместо N обходов по сотрудникам
+  // Задачи-кандидаты: если выбраны только конкретные группы Б24 (без «Без проекта») и их меньше/равно числу сотрудников —
+  // опрашиваем по GROUP_ID вместо полного обхода всех сотрудников.
   const info = new Map<number, B24Task>();
-  if (projectGroupId !== undefined && projectGroupId > 0) {
-    const filter: Record<string, unknown> = { GROUP_ID: projectGroupId, '>=ACTIVITY_DATE': fromIso };
-    if (empIds.length === 1) filter.MEMBER = empIds[0];
-    for (const t of await listTasks(filter, TASK_FIELDS)) info.set(Number(t.id), t);
+  const positiveOnly = projSet !== null && !projSet.has(0);
+  if (positiveOnly && projSet.size <= empIds.length) {
+    for (const gid of projSet) {
+      const filter: Record<string, unknown> = { GROUP_ID: gid, '>=ACTIVITY_DATE': fromIso };
+      if (empIds.length === 1) filter.MEMBER = empIds[0];
+      for (const t of await listTasks(filter, TASK_FIELDS)) info.set(Number(t.id), t);
+    }
   } else {
     for (const id of empIds) {
       for (const t of await listTasks({ MEMBER: id, '>=ACTIVITY_DATE': fromIso }, TASK_FIELDS)) info.set(Number(t.id), t);
@@ -148,11 +153,11 @@ export async function buildReport(
   }
 
   const allIds = [...new Set([...info.keys(), ...missing])];
-  const ids = projectGroupId === undefined
+  const ids = projSet === null
     ? allIds
-    : allIds.filter((id) => taskGroupId(info.get(id)) === projectGroupId);
+    : allIds.filter((id) => projSet.has(taskGroupId(info.get(id))));
   const allowedIds = new Set(ids);
-  const elapsed = projectGroupId === undefined
+  const elapsed = projSet === null
     ? elapsedAll
     : elapsedAll.filter((e) => allowedIds.has(Number(e.TASK_ID)));
 
@@ -351,23 +356,47 @@ activityApi.get('/activity', async (req, res) => {
   if (!isYmd(from) || !isYmd(to) || from > to) throw new ScopeError(400, 'Укажите период: from и to в формате ГГГГ-ММ-ДД');
   if (daysIn(from, to).length > MAX_DAYS) throw new ScopeError(400, `Период не длиннее ${MAX_DAYS} дней`);
 
-  let projectGroupId: number | undefined;
-  const rawProj = req.query.project;
-  if (rawProj !== undefined && rawProj !== '') {
-    if (rawProj === '0' || rawProj === 'none') {
-      projectGroupId = 0;
-    } else {
-      const n = Number(rawProj);
-      if (!Number.isInteger(n) || n <= 0) throw new ScopeError(400, 'Некорректный ID проекта');
-      projectGroupId = n;
+  // Поддержка одиночного (?project=7) и множественного (?projects=7,9,0) фильтра проектов
+  const rawProjParam = req.query.projects !== undefined ? req.query.projects : req.query.project;
+  let projectGroupIds: number[] | undefined;
+  if (rawProjParam !== undefined && rawProjParam !== '') {
+    const tokens = (Array.isArray(rawProjParam) ? rawProjParam : [rawProjParam])
+      .flatMap((v) => String(v).split(','))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tokens.length) {
+      const parsed = new Set<number>();
+      for (const tok of tokens) {
+        if (tok === '0' || tok === 'none') {
+          parsed.add(0);
+        } else {
+          const n = Number(tok);
+          if (!Number.isInteger(n) || n <= 0) throw new ScopeError(400, 'Некорректный ID проекта');
+          parsed.add(n);
+        }
+      }
+      projectGroupIds = [...parsed].sort((a, b) => a - b);
     }
   }
 
+  // Поддержка одиночного (?employee=10) и множественного (?employees=10,11) фильтра сотрудников
+  const rawEmpParam = req.query.employees !== undefined ? req.query.employees : req.query.employee;
   let empIds: number[];
-  if (req.query.employee) {
-    const id = Number(req.query.employee);
-    assertEmployee(u, id);
-    empIds = [id];
+  if (rawEmpParam !== undefined && rawEmpParam !== '') {
+    const tokens = (Array.isArray(rawEmpParam) ? rawEmpParam : [rawEmpParam])
+      .flatMap((v) => String(v).split(','))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsed = new Set<number>();
+    for (const tok of tokens) {
+      const id = Number(tok);
+      if (!Number.isInteger(id) || id <= 0) throw new ScopeError(400, 'Некорректный ID сотрудника');
+      assertEmployee(u, id);
+      parsed.add(id);
+    }
+    empIds = parsed.size
+      ? [...parsed]
+      : q.all<{ id: number }>('SELECT id FROM employees WHERE user_id = ? ORDER BY sort_order, name', u).map((r) => r.id);
   } else {
     empIds = q.all<{ id: number }>('SELECT id FROM employees WHERE user_id = ? ORDER BY sort_order, name', u).map((r) => r.id);
   }
@@ -375,13 +404,13 @@ activityApi.get('/activity', async (req, res) => {
     return res.json({ from, to, generatedAt: new Date().toISOString(), employees: [], days: daysIn(from, to), daily: {}, totals: {}, tasks: [] });
   }
 
-  const key = `${u}|${from}|${to}|${projectGroupId ?? 'all'}|${[...empIds].sort((a, b) => a - b).join(',')}`;
+  const key = `${u}|${from}|${to}|${projectGroupIds ? projectGroupIds.join(',') : 'all'}|${[...empIds].sort((a, b) => a - b).join(',')}`;
   const now = Date.now();
   for (const [k, v] of cache) if (v.expires < now) cache.delete(k);
   let hit = cache.get(key);
   if (!hit || req.query.refresh) {
     const ttl = to < todayYmd() ? 30 * 60e3 : 3 * 60e3;
-    hit = { expires: now + ttl, report: buildReport(u, empIds, from, to, projectGroupId) };
+    hit = { expires: now + ttl, report: buildReport(u, empIds, from, to, projectGroupIds) };
     cache.set(key, hit);
     hit.report.catch(() => cache.delete(key));
   }

@@ -130,19 +130,26 @@ export function groupActivityByProject(tasks: ActTask[], departments: Department
   });
 }
 
-/** Фильтрует задачи по ключу проекта (`'all'` — без фильтрации). */
-export function filterTasksByProject(tasks: ActTask[], projectKey: string): ActTask[] {
-  if (!projectKey || projectKey === 'all') return tasks;
-  return tasks.filter((t) => projectKeyOf(t) === projectKey);
+/** Фильтрует задачи по ключу или списку ключей проекта (`'all'` / `[]` — без фильтрации). */
+export function filterTasksByProject(tasks: ActTask[], projectKeys: string | string[]): ActTask[] {
+  if (Array.isArray(projectKeys)) {
+    if (!projectKeys.length || projectKeys.includes('all')) return tasks;
+    const set = new Set(projectKeys);
+    return tasks.filter((t) => set.has(projectKeyOf(t)));
+  }
+  if (!projectKeys || projectKeys === 'all') return tasks;
+  return tasks.filter((t) => projectKeyOf(t) === projectKeys);
 }
 
 /**
- * Пересчитывает срез `ActivityReport` для выбранного проекта по событиям отфильтрованных задач
+ * Пересчитывает срез `ActivityReport` для выбранного проекта (или нескольких проектов) по событиям отфильтрованных задач
  * (даты учёта времени определяются по Europe/Moscow, как на сервере).
  */
-export function projectReportView(report: ActivityReport, projectKey: string): ActivityReport {
-  if (!projectKey || projectKey === 'all') return report;
-  const tasks = filterTasksByProject(report.tasks, projectKey);
+export function projectReportView(report: ActivityReport, projectKeys: string | string[]): ActivityReport {
+  if (Array.isArray(projectKeys) ? (!projectKeys.length || projectKeys.includes('all')) : (!projectKeys || projectKeys === 'all')) {
+    return report;
+  }
+  const tasks = filterTasksByProject(report.tasks, projectKeys);
   const totals: ActivityReport['totals'] = {};
   for (const id of report.employees) totals[id] = { ...zeroCounters(), tasks: 0 };
   const daily: ActivityReport['daily'] = {};

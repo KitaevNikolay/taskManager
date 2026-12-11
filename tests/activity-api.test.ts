@@ -177,3 +177,16 @@ test('GET /activity?project=0 returns only tasks without a Bitrix24 group', asyn
   assert.deepEqual(res.data.tasks.map((t: any) => t.id), [103]);
   assert.equal(res.data.totals[10].seconds, 900);
 });
+
+test('GET /activity supports multi-select ?projects=7,9 and ?employees=10,11', async () => {
+  b24Calls.length = 0;
+  const res = await apiReq<any>('GET', '/activity?from=2026-12-01&to=2026-12-06&projects=7,9&employees=10,11', 1);
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.data.employees.sort((a: number, b: number) => a - b), [10, 11]);
+  assert.deepEqual(res.data.tasks.map((t: any) => t.id).sort((a: number, b: number) => a - b), [101, 102]);
+  assert.equal(res.data.totals[10].seconds, 3600);
+  assert.equal(res.data.totals[11].seconds, 1800);
+  // Tenant isolation on multi-employee param: employee 20 belongs to user 2 -> 404
+  const bad = await apiReq<any>('GET', '/activity?from=2026-12-01&to=2026-12-06&employees=10,20', 1);
+  assert.equal(bad.status, 404);
+});
