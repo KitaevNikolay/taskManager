@@ -892,10 +892,10 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
             type="button"
             className="btn sm slice-btn"
             disabled={!sliceSource}
-            title={selectionText.trim() ? 'Нарезать выделенный текст в задачи Битрикс24' : 'Нарезать конспект в задачи Битрикс24'}
+            title={selectionText.trim() ? 'Нарезать выделенный текст на задачи в Битрикс24' : 'Нарезать конспект на задачи в Битрикс24'}
             onClick={() => void openSlicer()}
           >
-            ✂ {selectionText.trim() ? 'Выделение → Б24' : 'Нарезать в Б24'}
+            ✂ {selectionText.trim() ? 'Выделение → задачи Б24' : 'Нарезать на задачи в Б24'}
           </button>
           {inline && onDelete && (
             !confirmDel ? (
