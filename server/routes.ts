@@ -395,8 +395,20 @@ api.delete('/tasks/:id/deps/:pred', async (req, res) => {
 });
 
 // ---------- Очереди ----------
-function queueFor(userId: number, empId: number) {
-  const rows = selectTasks(userId, 't.responsible_id = ? AND t.status NOT IN (5,7)', empId);
+/** Фильтр по проекту (группе Б24) из query: ?project=<group_id>. Пусто — все проекты. */
+function projectParam(req: Request): number | undefined {
+  const v = req.query.project;
+  if (v === undefined || v === '') return undefined;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'Некорректный ID проекта');
+  return n;
+}
+
+/** `groupId` — только задачи этого проекта: очередь показывает «срез» по отделу */
+function queueFor(userId: number, empId: number, groupId?: number) {
+  const rows = groupId
+    ? selectTasks(userId, 't.responsible_id = ? AND t.status NOT IN (5,7) AND t.group_id = ?', empId, groupId)
+    : selectTasks(userId, 't.responsible_id = ? AND t.status NOT IN (5,7)', empId);
   // Сначала по позиции в очереди; новые задачи — в конец: в работе, затем по дедлайну, на паузе/отложенные — последними
   const roles = stageRoles();
   const rank = (t: any) => {
@@ -414,8 +426,10 @@ function queueFor(userId: number, empId: number) {
 
 api.get('/queues', (req, res) => {
   const u = uid(req);
+  const groupId = projectParam(req);
   const emps = q.all<any>('SELECT * FROM employees WHERE user_id = ? ORDER BY sort_order, name', u);
-  res.json(emps.map((e) => ({ employee: { ...e, ...absenceInfo(u, e.id) }, tasks: queueFor(u, e.id) })));
+  // Сотрудники остаются все: при фильтре по проекту видно, у кого в этом проекте пусто — туда и раздавать
+  res.json(emps.map((e) => ({ employee: { ...e, ...absenceInfo(u, e.id) }, tasks: queueFor(u, e.id, groupId) })));
 });
 
 api.put('/queues/:empId', (req, res) => {
@@ -424,10 +438,23 @@ api.put('/queues/:empId', (req, res) => {
   assertEmployee(u, empId);
   const ids: number[] = (req.body?.taskIds || []).map(Number);
   q.tx(() => {
+    // При фильтре по проекту приходит только видимая часть очереди. Задачи других проектов
+    // встают на свои прежние места, иначе фильтр перемешивал бы скрытый порядок.
+    const current = q
+      .all<{ task_id: number }>('SELECT task_id FROM queue WHERE user_id = ? AND employee_id = ? ORDER BY position', u, empId)
+      .map((r) => r.task_id);
+    const partial = current.some((id) => !ids.includes(id));
+    let order = ids;
+    if (partial) {
+      const visible = ids.filter((id) => current.includes(id));
+      let vi = 0;
+      order = current.map((id) => (ids.includes(id) ? visible[vi++] : id));
+      order.push(...ids.filter((id) => !current.includes(id))); // новые для этой очереди — в конец
+    }
     q.run('DELETE FROM queue WHERE user_id = ? AND employee_id = ?', u, empId);
-    ids.forEach((tid, i) => q.run('INSERT INTO queue(user_id, employee_id, task_id, position) VALUES(?,?,?,?)', u, empId, tid, i));
+    order.forEach((tid, i) => q.run('INSERT INTO queue(user_id, employee_id, task_id, position) VALUES(?,?,?,?)', u, empId, tid, i));
   });
-  res.json(queueFor(u, empId));
+  res.json(queueFor(u, empId, projectParam(req)));
 });
 
 // --- Построение цепочки (Гант) по очереди: рабочие дни, без выходных и отсутствий сотрудника ---

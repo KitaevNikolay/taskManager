@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   DndContext, DragOverlay, PointerSensor, closestCenter, pointerWithin, useDroppable, useSensor, useSensors,
   type CollisionDetection, type DragEndEvent, type DragOverEvent, type DragStartEvent,
@@ -10,13 +10,24 @@ import { useApp } from '../App';
 import { Avatar, TaskCard } from '../components/TaskCard';
 import { TaskBoard } from './Kanban';
 import { AbsenceBadge } from '../components/AbsenceBadge';
-import { DistributeView, LoadView } from './QueuesLoad';
+import { DistributeView, LoadView, teamOf } from './QueuesLoad';
 
 export interface Queue { employee: Employee; tasks: Task[] }
 
 const COL = 'col:';
 const DROP = 'drop:';
-const readEmployeeFromHash = () => Number(new URLSearchParams(window.location.hash.split('?')[1] || '').get('employee')) || null;
+const hashParam = (k: string) => new URLSearchParams(window.location.hash.split('?')[1] || '').get(k);
+const readEmployeeFromHash = () => Number(hashParam('employee')) || null;
+/** Проект (группа Б24) для «среза» очереди: из адреса, иначе последний выбранный */
+const readProject = (): number | null => {
+  const fromHash = Number(hashParam('project')) || null;
+  if (fromHash) return fromHash;
+  try {
+    return Number(localStorage.getItem('queues-project')) || null;
+  } catch {
+    return null;
+  }
+};
 
 type Mode = 'load' | 'distribute' | 'columns';
 const MODES: { id: Mode; label: string; hint: string }[] = [
@@ -40,15 +51,35 @@ export function QueuesPage() {
   const [mode, setModeState] = useState<Mode>(savedMode);
   const [queues, setQueues] = useState<Queue[] | null>(null);
   const [norm, setNorm] = useState(8);
+  /** Проект (группа Б24): null — все проекты */
+  const [project, setProject] = useState<number | null>(readProject);
   const boardGroup = groupId ?? meta?.departments[0]?.group_id ?? null;
 
   const setMode = (m: Mode) => {
     setModeState(m);
     try { localStorage.setItem('queues-mode', m); } catch { /* не запомним — не страшно */ }
   };
+  /** Адрес страницы: и сотрудник, и проект живут в hash, чтобы ссылкой можно было поделиться */
+  const writeHash = (next: { employee?: number | null; project?: number | null }) => {
+    const emp = next.employee !== undefined ? next.employee : selected;
+    const proj = next.project !== undefined ? next.project : project;
+    const params = new URLSearchParams();
+    if (proj) params.set('project', String(proj));
+    if (emp) params.set('employee', String(emp));
+    const qs = params.toString();
+    window.history.replaceState(null, '', `#/queues${qs ? `?${qs}` : ''}`);
+  };
   const select = (id: number | null) => {
     setSelected(id);
-    window.history.replaceState(null, '', id ? `#/queues?employee=${id}` : '#/queues');
+    writeHash({ employee: id });
+  };
+  const pickProject = (id: number | null) => {
+    setProject(id);
+    try {
+      if (id) localStorage.setItem('queues-project', String(id));
+      else localStorage.removeItem('queues-project');
+    } catch { /* приватный режим — просто не запомним */ }
+    writeHash({ project: id });
   };
   useEffect(() => {
     const h = () => setSelected(readEmployeeFromHash());
@@ -56,8 +87,12 @@ export function QueuesPage() {
     return () => window.removeEventListener('hashchange', h);
   }, []);
 
-  const load = () => api.get<Queue[]>('/queues').then(setQueues).catch((e) => toast(e.message, 'error'));
-  useEffect(() => void load(), [version]); // eslint-disable-line
+  const load = () =>
+    api
+      .get<Queue[]>('/queues' + (project ? `?project=${project}` : ''))
+      .then(setQueues)
+      .catch((e) => toast(e.message, 'error'));
+  useEffect(() => void load(), [version, project]); // eslint-disable-line
   useEffect(() => void api.get<{ loadNorm: number }>('/settings').then((s) => setNorm(s.loadNorm || 8)), []);
 
   const emp = employees.find((e) => e.id === selected);
@@ -89,6 +124,21 @@ export function QueuesPage() {
           {MODES.map((m) => <button key={m.id} className={mode === m.id ? 'active' : ''} title={m.hint} onClick={() => setMode(m.id)}>{m.label}</button>)}
         </div>
         <div className="toolbar">
+          {!!meta?.departments.length && (
+            <select
+              value={project ?? ''}
+              onChange={(e) => pickProject(e.target.value ? Number(e.target.value) : null)}
+              title="Показать очередь по проекту: только задачи этого отдела"
+            >
+              <option value="">Все проекты</option>
+              {meta.departments.map((d) => <option key={d.id} value={d.group_id}>{d.title}</option>)}
+            </select>
+          )}
+          {project && (
+            <span className="chip accent" title="Очередь показана только по этому проекту">
+              {meta?.departments.find((d) => d.group_id === project)?.title || `проект ${project}`}
+            </span>
+          )}
           <select value="" onChange={(e) => e.target.value && select(Number(e.target.value))} title="Открыть канбан сотрудника">
             <option value="">Канбан сотрудника…</option>
             {employees.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
@@ -102,7 +152,7 @@ export function QueuesPage() {
       ) : mode === 'load' ? (
         <LoadView queues={queues} norm={norm} onOpen={select} reload={load} />
       ) : mode === 'distribute' ? (
-        <DistributeView queues={queues} norm={norm} reload={load} />
+        <DistributeView queues={queues} norm={norm} reload={load} project={project} />
       ) : (
         <AllQueues onOpen={select} queues={queues} setQueues={setQueues} />
       )}
@@ -120,6 +170,7 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
   const [activeTask, setActiveTask] = useState<Task | null>(null);
   const [activeCol, setActiveCol] = useState<Queue | null>(null);
   const [overEmp, setOverEmp] = useState<number | null>(null);
+  const [groupByTeam, setGroupByTeam] = useState(true);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   const empOf = (id: unknown): number | null => {
@@ -143,6 +194,16 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
   };
 
   const shown = queues.filter((x) => !search || x.employee.name.toLowerCase().includes(search.toLowerCase()));
+
+  // Команды (поле «Отдел»): та же группировка, что в «Нагрузке»
+  const teams = useMemo(() => [...new Set(shown.map((q) => teamOf(q.employee)))].sort(), [shown]);
+  const grouped = useMemo(
+    () =>
+      groupByTeam && teams.length > 1
+        ? teams.map((t) => ({ team: t, items: shown.filter((q) => teamOf(q.employee) === t) })).filter((g) => g.items.length)
+        : [{ team: '', items: shown }],
+    [shown, teams, groupByTeam],
+  );
 
   const saveOrder = (empId: number, tasks: Task[]) => api.put(`/queues/${empId}`, { taskIds: tasks.map((t) => t.id) });
 
@@ -171,6 +232,9 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
       const from = queues.findIndex((x) => COL + x.employee.id === activeId);
       const to = queues.findIndex((x) => COL + x.employee.id === overId);
       if (from < 0 || to < 0 || from === to) return;
+      // При группировке по командам колонку нельзя перетащить в чужую группу:
+      // порядок внутри общей очереди не изменит отдел сотрудника, и он вернулся бы на место
+      if (grouped.length > 1 && teamOf(queues[from].employee) !== teamOf(queues[to].employee)) return;
       const next = arrayMove(queues, from, to);
       setQueues(next);
       try {
@@ -223,24 +287,32 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
     <>
       <div className="toolbar load-toolbar">
         <input className="search" placeholder="Показать сотрудников: имя" value={search} onChange={(e) => setSearch(e.target.value)} />
+        {teams.length > 1 && (
+          <label className="check"><input type="checkbox" checked={groupByTeam} onChange={(e) => setGroupByTeam(e.target.checked)} /> По командам</label>
+        )}
         <span className="muted small">
           Колонки перетаскиваются за шапку. Задачу можно перетащить в очередь другого сотрудника — он станет ответственным в Битрикс24.
         </span>
       </div>
       <DndContext sensors={sensors} collisionDetection={collision} onDragStart={onDragStart} onDragOver={onDragOver} onDragEnd={onDragEnd} onDragCancel={reset}>
         <SortableContext items={shown.map((x) => COL + x.employee.id)} strategy={rectSortingStrategy}>
-          <div className="queues">
-            {shown.map((qu) => (
-              <QueueColumn
-                key={qu.employee.id}
-                queue={qu}
-                isTarget={!!activeTask && overEmp === qu.employee.id && activeTask.responsible_id !== qu.employee.id}
-                onPlan={() => setPlanFor(qu)}
-                onPick={() => setPickFor(qu)}
-                onOpen={() => onOpen(qu.employee.id)}
-              />
-            ))}
-          </div>
+          {grouped.map((g) => (
+            <div key={g.team || 'all'} className="queue-group">
+              {g.team && <div className="load-group-title">{g.team} <span className="muted">· {g.items.length}</span></div>}
+              <div className="queues">
+                {g.items.map((qu) => (
+                  <QueueColumn
+                    key={qu.employee.id}
+                    queue={qu}
+                    isTarget={!!activeTask && overEmp === qu.employee.id && activeTask.responsible_id !== qu.employee.id}
+                    onPlan={() => setPlanFor(qu)}
+                    onPick={() => setPickFor(qu)}
+                    onOpen={() => onOpen(qu.employee.id)}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
         </SortableContext>
         <DragOverlay dropAnimation={null}>
           {activeTask && <TaskCard task={activeTask} className="dragging" showResponsible={false} showStage />}

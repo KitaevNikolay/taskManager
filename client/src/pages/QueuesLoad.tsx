@@ -63,7 +63,8 @@ function Flags({ s }: { s: QueueStats }) {
   );
 }
 
-const teamOf = (e: Employee) => (e.department || '').trim() || 'Без команды';
+/** Команда сотрудника — поле «Отдел» из карточки Б24. Общая для «Нагрузки» и «Колонок». */
+export const teamOf = (e: Employee) => (e.department || '').trim() || 'Без команды';
 
 // ---------- Нагрузка ----------
 type Problem = 'idle' | 'overloaded' | 'overdue' | 'absent';
@@ -250,7 +251,7 @@ function InlineQueue({ queue, onChanged }: { queue: Queue; onChanged: () => void
 // ---------- Распределение ----------
 const FREE = 'free';
 
-export function DistributeView({ queues, norm, reload }: { queues: Queue[]; norm: number; reload: () => void }) {
+export function DistributeView({ queues, norm, reload, project }: { queues: Queue[]; norm: number; reload: () => void; project?: number | null }) {
   const { meta, toast, bump, openTask } = useApp();
   const buffers = queues.filter((q) => q.employee.is_buffer);
   const [source, setSource] = useState<string>(() => (buffers[0] ? String(buffers[0].employee.id) : FREE));
@@ -265,8 +266,11 @@ export function DistributeView({ queues, norm, reload }: { queues: Queue[]; norm
 
   useEffect(() => {
     if (source !== FREE) return;
-    api.get<Task[]>('/tasks?scope=departments').then((ts) => setFreeTasks(ts.filter((t) => !t.is_employee && t.status !== 5 && t.status !== 7))).catch((e) => toast(e.message, 'error'));
-  }, [source, queues, toast]);
+    api
+      .get<Task[]>('/tasks?scope=departments')
+      .then((ts) => setFreeTasks(ts.filter((t) => !t.is_employee && t.status !== 5 && t.status !== 7 && (!project || t.group_id === project))))
+      .catch((e) => toast(e.message, 'error'));
+  }, [source, queues, toast, project]);
   useEffect(() => setSelected(new Set()), [source]);
 
   const sourceTasks = source === FREE ? freeTasks || [] : queues.find((q) => String(q.employee.id) === source)?.tasks || [];

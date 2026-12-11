@@ -263,6 +263,9 @@ input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color:
 
 /* ---------- Очереди ---------- */
 .queues { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; align-items: start; }
+/* Группа колонок по команде: заголовок над сеткой, как в «Нагрузке» */
+.queue-group { margin-bottom: 18px; }
+.queue-group .load-group-title { margin-bottom: 8px; }
 .queue { display: flex; flex-direction: column; gap: 10px; }
 .queue-head { display: flex; align-items: center; gap: 10px; }
 .queue-stats { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12.5px; color: var(--muted); }
