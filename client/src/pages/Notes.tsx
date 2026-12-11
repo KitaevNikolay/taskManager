@@ -54,6 +54,17 @@ const noteLabel = (n: Pick<Note, 'id' | 'title' | 'content_text'>) =>
 const escHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const snippetHtml = (s: string) => escHtml(s).replace(/\u0001/g, '<mark>').replace(/\u0002/g, '</mark>');
 
+function TrashIcon({ size = 15 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 6h18" />
+      <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6M14 11v6" />
+    </svg>
+  );
+}
+
 const savedMode = (): NotesMode => {
   try {
     const m = localStorage.getItem('notes-mode');
@@ -676,7 +687,9 @@ function NoteCard({ note: n, showTab, onOpen, onPatch, onDeleted, onLink }: {
         <span className="muted small note-time" title={new Date(n.updated_at).toLocaleString('ru-RU')}>{relTime(n.updated_at)}</span>
         <button className={`btn ghost xs ${n.pinned ? 'pin-on' : ''}`} title={n.pinned ? 'Открепить' : 'Закрепить сверху'} onClick={() => onPatch({ pinned: !n.pinned })}>📌</button>
         {!confirmDel ? (
-          <button className="btn ghost xs" title="Удалить" onClick={() => setConfirmDel(true)}>🗑</button>
+          <button className="btn ghost xs danger" title="Удалить заметку" aria-label="Удалить заметку" onClick={() => setConfirmDel(true)}>
+            <TrashIcon size={14} />
+          </button>
         ) : (
           <>
             <button className="btn xs danger" onClick={del}>Удалить</button>
@@ -899,11 +912,14 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
           </button>
           {inline && onDelete && (
             !confirmDel ? (
-              <button type="button" className="btn ghost sm" title="Удалить заметку" onClick={() => setConfirmDel(true)}>🗑</button>
+              <button type="button" className="btn ghost sm danger" title="Удалить заметку" onClick={() => setConfirmDel(true)}>
+                <TrashIcon size={14} />
+                Удалить
+              </button>
             ) : (
               <>
-                <button type="button" className="btn xs danger" onClick={onDelete}>Удалить</button>
-                <button type="button" className="btn ghost xs" onClick={() => setConfirmDel(false)}>Нет</button>
+                <button type="button" className="btn sm danger" onClick={onDelete}>Точно удалить</button>
+                <button type="button" className="btn ghost sm" onClick={() => setConfirmDel(false)}>Отмена</button>
               </>
             )
           )}
