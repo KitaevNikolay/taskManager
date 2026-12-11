@@ -3,18 +3,19 @@ import { api, type Employee } from '../api';
 import { useApp } from '../App';
 import { Avatar } from '../components/TaskCard';
 import { AbsenceBadge } from '../components/AbsenceBadge';
+import { DepartmentDot } from '../components/Departments';
 
-const EMPTY = { id: '', name: '', department: '', email: '', position: '', photo: '', is_buffer: false, dayoff_granted: '0' };
+const EMPTY = { id: '', name: '', department: '', email: '', position: '', photo: '', is_buffer: false, lead_department_ids: [] as number[] };
 type Form = typeof EMPTY;
 
 export function EmployeesPage() {
-  const { employees, reloadEmployees, toast } = useApp();
+  const { employees, meta, reloadEmployees, reloadMeta, toast } = useApp();
   const [form, setForm] = useState<Form>(EMPTY);
   const [editing, setEditing] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState('');
 
-  const set = (k: Exclude<keyof Form, 'is_buffer' | 'dayoff_granted'>) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
+  const set = (k: Exclude<keyof Form, 'is_buffer' | 'lead_department_ids'>) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
 
   const fill = async () => {
     if (!form.id) return toast('Введите ID сотрудника в Битрикс24', 'error');
@@ -42,14 +43,23 @@ export function EmployeesPage() {
     e.preventDefault();
     setBusy(true);
     try {
-      const body = { ...form, id: Number(form.id), photo: form.photo || null, dayoff_granted: Number(form.dayoff_granted) || 0 };
-      if (editing) await api.put(`/employees/${editing}`, body);
-      else await api.post('/employees', body);
+      const payload = {
+        name: form.name,
+        department: form.department,
+        email: form.email,
+        position: form.position,
+        photo: form.photo || null,
+        is_buffer: form.is_buffer,
+        lead_department_ids: form.lead_department_ids,
+      };
+      if (editing) await api.put(`/employees/${editing}`, payload);
+      else await api.post('/employees', { ...payload, id: Number(form.id) });
       toast(editing ? 'Сохранено' : 'Сотрудник добавлен, подтягиваю его задачи…', 'ok');
       setForm(EMPTY);
       setEditing(null);
       setHint('');
       reloadEmployees();
+      reloadMeta();
     } catch (err: any) {
       toast(err.message, 'error');
     } finally {
@@ -60,14 +70,22 @@ export function EmployeesPage() {
   const edit = (e: Employee) => {
     setEditing(e.id);
     setHint('');
-    setForm({ id: String(e.id), name: e.name, department: e.department || '', email: e.email || '', position: e.position || '', photo: e.photo || '', is_buffer: !!e.is_buffer, dayoff_granted: String(e.dayoff_granted ?? 0) });
+    setForm({
+      id: String(e.id),
+      name: e.name,
+      department: e.department || '',
+      email: e.email || '',
+      position: e.position || '',
+      photo: e.photo || '',
+      is_buffer: !!e.is_buffer,
+      lead_department_ids: e.lead_departments?.map((d) => d.id) || [],
+    });
   };
 
   const adjustDayoff = async (e: Employee, delta: number) => {
     try {
       await api.post(`/employees/${e.id}/dayoffs`, { delta });
       reloadEmployees();
-      if (editing === e.id) setForm((f) => ({ ...f, dayoff_granted: String((Number(f.dayoff_granted) || 0) + delta) }));
     } catch (err: any) {
       toast(err.message, 'error');
     }
@@ -76,7 +94,13 @@ export function EmployeesPage() {
   const remove = async (e: Employee) => {
     if (!window.confirm(`Удалить ${e.name} из списка? Задачи в Битрикс24 не изменятся.`)) return;
     await api.del(`/employees/${e.id}`);
+    if (editing === e.id) {
+      setEditing(null);
+      setForm(EMPTY);
+      setHint('');
+    }
     reloadEmployees();
+    reloadMeta();
   };
 
   return (
@@ -101,16 +125,55 @@ export function EmployeesPage() {
           <label className="field"><span>Отдел</span><input value={form.department} onChange={set('department')} /></label>
           <label className="field"><span>Почта</span><input type="email" value={form.email} onChange={set('email')} /></label>
           <label className="field"><span>Должность</span><input value={form.position} onChange={set('position')} /></label>
-          <label className="field">
-            <span>Выдано дней отгула (всего)</span>
-            <input type="number" step="0.5" value={form.dayoff_granted} onChange={(e) => setForm({ ...form, dayoff_granted: e.target.value })} />
-            {editing && (() => {
-              const d = employees.find((x) => x.id === editing)?.dayoff;
-              if (!d) return null;
-              const left = (Number(form.dayoff_granted) || 0) - d.used;
-              return <small className={left < 0 ? 'danger-text' : 'muted'}>Использовано {d.used}, остаток {left}</small>;
-            })()}
-          </label>
+          {editing && (() => {
+            const d = employees.find((x) => x.id === editing)?.dayoff;
+            return (
+              <div className="field">
+                <span>Отгулы</span>
+                <div className="dayoff-summary">
+                  {d ? (
+                    <small className={d.left < 0 ? 'danger-text' : 'muted'}>
+                      Доступно {d.left} · выдано {d.granted}, исп. {d.used}{d.to_work ? ` · к отработке ${d.to_work}` : ''}
+                    </small>
+                  ) : (
+                    <small className="muted">Нет данных по отгулам</small>
+                  )}
+                  <a className="small" href="#/absences">Управление отгулами →</a>
+                </div>
+              </div>
+            );
+          })()}
+          {meta && meta.departments.length > 0 && (
+            <div className="field">
+              <span>Руководитель проектов</span>
+              <div className="lead-dep-list">
+                {meta.departments.map((d) => {
+                  const checked = form.lead_department_ids.includes(d.id);
+                  const otherLead = d.lead_id && d.lead_id !== editing ? d.lead_name : null;
+                  return (
+                    <label key={d.id} className="check lead-dep-opt">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(ev) => {
+                          const on = ev.target.checked;
+                          setForm((f) => ({
+                            ...f,
+                            lead_department_ids: on
+                              ? [...f.lead_department_ids, d.id]
+                              : f.lead_department_ids.filter((id) => id !== d.id),
+                          }));
+                        }}
+                      />
+                      <DepartmentDot color={d.color} size={9} />
+                      <span>{d.title}</span>
+                      {otherLead && <span className="muted small">(сейчас: {otherLead})</span>}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <label className="check">
             <input type="checkbox" checked={form.is_buffer} onChange={(e) => setForm({ ...form, is_buffer: e.target.checked })} />
             Буфер — на него сначала ставятся задачи, затем распределяются
@@ -135,7 +198,19 @@ export function EmployeesPage() {
               )}
               {employees.map((e) => (
                 <tr key={e.id}>
-                  <td><span className="who"><Avatar name={e.name} icon={e.photo} size={26} /> {e.name}{!!e.is_buffer && <span className="chip warn buffer-chip">буфер</span>}<AbsenceBadge employee={e} />{!!e.notes_count && <a className="chip muted" href={`#/notes?link=employee:${e.id}`} title="Заметки, где упомянут сотрудник">📝 {e.notes_count}</a>}</span></td>
+                  <td>
+                    <span className="who who-wrap">
+                      <Avatar name={e.name} icon={e.photo} size={26} /> {e.name}
+                      {!!e.is_buffer && <span className="chip warn buffer-chip">буфер</span>}
+                      <AbsenceBadge employee={e} />
+                      {e.lead_departments?.map((d) => (
+                        <span key={d.id} className="chip lead-chip" title={`Руководитель проекта «${d.title}»`}>
+                          <DepartmentDot color={d.color} size={8} /> РП: {d.title}
+                        </span>
+                      ))}
+                      {!!e.notes_count && <a className="chip muted" href={`#/notes?link=employee:${e.id}`} title="Заметки, где упомянут сотрудник">📝 {e.notes_count}</a>}
+                    </span>
+                  </td>
                   <td className="muted">{e.id}</td>
                   <td>{e.department || <span className="muted">—</span>}</td>
                   <td>{e.position || <span className="muted">—</span>}</td>

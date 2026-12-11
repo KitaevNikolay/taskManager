@@ -5,50 +5,35 @@ import {
   type DragEndEvent, type DragStartEvent,
 } from '@dnd-kit/core';
 import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
-import { api, deadlineState, departmentOf, fmtDate, fmtYmdShort, stagesOf, taskState, type Employee, type Meta, type Task } from '../api';
+import { api, deadlineState, departmentOf, fmtDate, fmtYmdShort, stagesOf, type Employee, type Meta, type Task } from '../api';
 import { useApp } from '../App';
 import { Avatar } from '../components/TaskCard';
 import { AbsenceBadge } from '../components/AbsenceBadge';
+import { DepartmentDot } from '../components/Departments';
 import { PickModal, PlanModal, SortableItem, type Queue } from './Queues';
+import { computeQueueStats, groupQueuesByProject, type QueueStatsLike } from './queuesProjects';
 
 // ---------- Показатели сотрудника ----------
-export interface QueueStats {
-  open: number;
-  working: Task[];
-  next: Task | null;
-  overdue: number;
-  estHours: number;
-  absent: boolean;
-  idle: boolean;
-  overloaded: boolean;
-  load: number; // доля от нормы, 1 = норма
-}
+export type QueueStats = QueueStatsLike;
 
 export function queueStats(meta: Meta | null, q: Queue, norm: number): QueueStats {
-  const working = q.tasks.filter((t) => taskState(meta, t).working);
-  const next = q.tasks.find((t) => { const s = taskState(meta, t); return !s.working && !s.paused && t.status !== 4; }) || null;
-  const absent = !!q.employee.absence_now;
-  const open = q.tasks.length;
-  return {
-    open,
-    working,
-    next,
-    overdue: q.tasks.filter((t) => deadlineState(t) === 'overdue').length,
-    estHours: Math.round(q.tasks.reduce((s, t) => s + (t.time_estimate || 0), 0) / 3600),
-    absent,
-    idle: !absent && working.length === 0,
-    overloaded: open > norm,
-    load: norm > 0 ? open / norm : 0,
-  };
+  return computeQueueStats(meta, q.employee, q.tasks, norm);
 }
 
-function LoadBar({ stats, norm }: { stats: QueueStats; norm: number }) {
+function LoadBar({ stats, norm, totalOpen }: { stats: QueueStats; norm: number; totalOpen?: number }) {
   const pct = Math.min(100, Math.round(stats.load * 100));
   const tone = stats.load > 1 ? 'danger' : stats.load > 0.8 ? 'warn' : 'ok';
   return (
-    <div className="loadbar" title={`Открытых задач: ${stats.open} при норме ${norm}`}>
-      <div className={`loadbar-fill ${tone}`} style={{ width: `${Math.max(pct, stats.open ? 4 : 0)}%` }} />
-      <span className="loadbar-text">{stats.open} / {norm}</span>
+    <div className="load-load-col">
+      <div className="loadbar" title={`Открытых задач: ${stats.open} при норме ${norm}`}>
+        <div className={`loadbar-fill ${tone}`} style={{ width: `${Math.max(pct, stats.open ? 4 : 0)}%` }} />
+        <span className="loadbar-text">{stats.open} / {norm}</span>
+      </div>
+      {totalOpen !== undefined && (
+        <span className="muted load-total-hint" title={`Всего открытых задач у сотрудника во всех проектах: ${totalOpen}`}>
+          всего {totalOpen}
+        </span>
+      )}
     </div>
   );
 }
@@ -75,47 +60,92 @@ const PROBLEMS: { id: Problem; label: string }[] = [
   { id: 'absent', label: 'Отсутствуют' },
 ];
 
-export function LoadView({ queues, norm, onOpen, reload }: { queues: Queue[]; norm: number; onOpen: (id: number) => void; reload: () => void }) {
+type LoadSort = 'order' | 'load' | 'free' | 'name' | 'overdue';
+
+function compareQueueRows(
+  a: { employee: Employee; stats: QueueStats },
+  b: { employee: Employee; stats: QueueStats },
+  sort: LoadSort,
+) {
+  if (sort === 'load') return b.stats.open - a.stats.open;
+  if (sort === 'free') return a.stats.open - b.stats.open;
+  if (sort === 'overdue') return b.stats.overdue - a.stats.overdue;
+  if (sort === 'name') return a.employee.name.localeCompare(b.employee.name);
+  return 0; // порядок из «Колонок» / списка сотрудников
+}
+
+export function LoadView({
+  queues,
+  norm,
+  project = null,
+  onOpen,
+  reload,
+  onDistributeProject,
+}: {
+  queues: Queue[];
+  norm: number;
+  project?: number | null;
+  onOpen: (id: number) => void;
+  reload: () => void;
+  onDistributeProject?: (groupId: number) => void;
+}) {
   const { meta, toast, bump, openTask } = useApp();
   const [search, setSearch] = useState('');
   const [team, setTeam] = useState('');
   const [problems, setProblems] = useState<Set<Problem>>(new Set());
-  const [sort, setSort] = useState<'order' | 'load' | 'free' | 'name' | 'overdue'>('order');
+  const [sort, setSort] = useState<LoadSort>('order');
   const [groupByTeam, setGroupByTeam] = useState(true);
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
-  const [planFor, setPlanFor] = useState<Queue | null>(null);
+  const [grouping, setGrouping] = useState<'team' | 'project'>('team');
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<number>>(new Set());
+  const [planFor, setPlanFor] = useState<{ queue: Queue; project: number | null } | null>(null);
   const [pickFor, setPickFor] = useState<Queue | null>(null);
 
   const rows = useMemo(() => queues.map((q) => ({ q, s: queueStats(meta, q, norm) })), [queues, meta, norm]);
   const teams = useMemo(() => [...new Set(queues.map((q) => teamOf(q.employee)))].sort(), [queues]);
+  const byProjectMode = project === null && grouping === 'project';
 
-  const visible = rows.filter(({ q, s }) => {
-    if (search && !q.employee.name.toLowerCase().includes(search.toLowerCase())) return false;
-    if (team && teamOf(q.employee) !== team) return false;
-    for (const p of problems) {
-      if (p === 'idle' && !s.idle) return false;
-      if (p === 'overloaded' && !s.overloaded) return false;
-      if (p === 'overdue' && !s.overdue) return false;
-      if (p === 'absent' && !s.absent) return false;
-    }
-    return true;
-  });
-  const sorted = [...visible].sort((a, b) => {
-    if (sort === 'load') return b.s.open - a.s.open;
-    if (sort === 'free') return a.s.open - b.s.open;
-    if (sort === 'overdue') return b.s.overdue - a.s.overdue;
-    if (sort === 'name') return a.q.employee.name.localeCompare(b.q.employee.name);
-    return 0; // порядок из «Колонок» / списка сотрудников
-  });
+  const visible = useMemo(
+    () =>
+      rows.filter(({ q, s }) => {
+        if (search && !q.employee.name.toLowerCase().includes(search.toLowerCase())) return false;
+        if (team && teamOf(q.employee) !== team) return false;
+        for (const p of problems) {
+          if (p === 'idle' && !s.idle) return false;
+          if (p === 'overloaded' && !s.overloaded) return false;
+          if (p === 'overdue' && !s.overdue) return false;
+          if (p === 'absent' && !s.absent) return false;
+        }
+        return true;
+      }),
+    [rows, search, team, problems],
+  );
+
+  const sorted = [...visible].sort((a, b) => compareQueueRows({ employee: a.q.employee, stats: a.s }, { employee: b.q.employee, stats: b.s }, sort));
   const grouped = groupByTeam && teams.length > 1
     ? teams.map((t) => ({ team: t, items: sorted.filter((r) => teamOf(r.q.employee) === t) })).filter((g) => g.items.length)
     : [{ team: '', items: sorted }];
+
+  const projectGroups = useMemo(() => {
+    if (!byProjectMode) return [];
+    const groups = groupQueuesByProject(meta, visible.map((r) => r.q), norm);
+    if (sort === 'order') return groups;
+    return groups.map((g) => ({
+      ...g,
+      rows: [...g.rows].sort((a, b) => compareQueueRows({ employee: a.queue.employee, stats: a.stats }, { employee: b.queue.employee, stats: b.stats }, sort)),
+    }));
+  }, [byProjectMode, meta, visible, norm, sort]);
 
   // Сводка по команде
   const total = rows.reduce((a, { s }) => ({ open: a.open + s.open, working: a.working + (s.working.length ? 1 : 0), idle: a.idle + (s.idle ? 1 : 0), overloaded: a.overloaded + (s.overloaded ? 1 : 0), overdue: a.overdue + s.overdue, absent: a.absent + (s.absent ? 1 : 0) }),
     { open: 0, working: 0, idle: 0, overloaded: 0, overdue: 0, absent: 0 });
 
   const toggle = <T,>(set: Set<T>, v: T) => { const n = new Set(set); n.has(v) ? n.delete(v) : n.add(v); return n; };
+
+  const allRowKeys = byProjectMode
+    ? projectGroups.flatMap((g) => g.rows.map((r) => `${g.groupId}:${r.queue.employee.id}`))
+    : sorted.map((r) => `team:${r.q.employee.id}`);
+  const anyExpanded = allRowKeys.some((k) => expanded.has(k));
 
   const start = async (t: Task) => {
     try {
@@ -142,6 +172,12 @@ export function LoadView({ queues, norm, onOpen, reload }: { queues: Queue[]; no
       </div>
 
       <div className="toolbar load-toolbar">
+        {project === null && (
+          <div className="seg seg-sm" title="Группировка списка нагрузки">
+            <button type="button" className={grouping === 'team' ? 'active' : ''} onClick={() => setGrouping('team')}>По командам</button>
+            <button type="button" className={grouping === 'project' ? 'active' : ''} onClick={() => setGrouping('project')}>По проектам</button>
+          </div>
+        )}
         <input className="search" placeholder="Поиск сотрудника" value={search} onChange={(e) => setSearch(e.target.value)} />
         {teams.length > 1 && (
           <select value={team} onChange={(e) => setTeam(e.target.value)}>
@@ -156,74 +192,195 @@ export function LoadView({ queues, norm, onOpen, reload }: { queues: Queue[]; no
           <option value="overdue">Сначала с просрочками</option>
           <option value="name">По имени</option>
         </select>
-        {teams.length > 1 && <label className="check"><input type="checkbox" checked={groupByTeam} onChange={(e) => setGroupByTeam(e.target.checked)} /> По командам</label>}
-        <button className="btn ghost sm" onClick={() => setExpanded(expanded.size ? new Set() : new Set(sorted.map((r) => r.q.employee.id)))}>
-          {expanded.size ? 'Свернуть все' : 'Развернуть все'}
+        {!byProjectMode && teams.length > 1 && (
+          <label className="check"><input type="checkbox" checked={groupByTeam} onChange={(e) => setGroupByTeam(e.target.checked)} /> По командам</label>
+        )}
+        <button className="btn ghost sm" onClick={() => setExpanded(anyExpanded ? new Set() : new Set(allRowKeys))}>
+          {anyExpanded ? 'Свернуть все' : 'Развернуть все'}
         </button>
       </div>
       <p className="muted small page-note">
         Команда — поле «Отдел» в карточке сотрудника. Норма загрузки ({norm} задач) меняется в «Кабинете». Строка раскрывается в очередь: порядок задач меняется перетаскиванием.
       </p>
 
-      {sorted.length === 0 && <div className="card muted center">Никого не найдено</div>}
-      {grouped.map((g) => (
-        <div key={g.team || 'all'} className="load-group">
-          {g.team && <div className="load-group-title">{g.team} <span className="muted">· {g.items.length}</span></div>}
-          <div className="load-list card">
-            {g.items.map(({ q, s }) => {
-              const e = q.employee;
-              const open = expanded.has(e.id);
-              const cur = s.working[0];
-              return (
-                <div key={e.id} className={`load-row ${open ? 'open' : ''} ${s.absent ? 'absent' : ''} ${e.is_buffer ? 'buffer' : ''}`}>
-                  <div className="load-main" onClick={() => setExpanded(toggle(expanded, e.id))}>
-                    <span className="load-caret">{open ? '▾' : '▸'}</span>
-                    <Avatar name={e.name} icon={e.photo} size={30} />
-                    <div className="load-who">
-                      <div className="emp-name">{e.name}{!!e.is_buffer && <span className="chip warn buffer-chip">буфер</span>}</div>
-                      <div className="load-who-sub"><AbsenceBadge employee={e} compact /><span className="muted small">{e.position || ''}</span></div>
-                    </div>
-                    <LoadBar stats={s} norm={norm} />
-                    <div className="load-now">
-                      {cur ? (
-                        <button className="link load-task" onClick={(ev) => { ev.stopPropagation(); openTask(cur.id); }} title={cur.title}>
-                          <span className="dot-work" />#{cur.id} {cur.title}{s.working.length > 1 && <span className="muted"> +{s.working.length - 1}</span>}
-                        </button>
-                      ) : s.next && !s.absent ? (
-                        <span className="load-task muted">
-                          следующая: <button className="link" onClick={(ev) => { ev.stopPropagation(); openTask(s.next!.id); }}>#{s.next.id} {s.next.title}</button>
-                          <button className="btn xs primary" onClick={(ev) => { ev.stopPropagation(); void start(s.next!); }}>Начать</button>
-                        </span>
-                      ) : (
-                        <span className="muted small">{s.absent ? 'отсутствует' : 'очередь пуста'}</span>
-                      )}
-                    </div>
-                    <div className="load-nums">
-                      <span title="В работе"><b className="accent-text">{s.working.length}</b> в раб.</span>
-                      {s.estHours > 0 && <span title="Сумма оценок открытых задач"><b>{s.estHours}</b> ч</span>}
-                    </div>
-                    <div className="load-flags"><Flags s={s} /></div>
-                    <div className="load-actions" onClick={(ev) => ev.stopPropagation()}>
-                      <button className="btn ghost xs" title="Канбан сотрудника" onClick={() => onOpen(e.id)}>Канбан</button>
-                      <button className="btn ghost xs" title="Назначить задачу из отделов" onClick={() => setPickFor(q)}>+ задача</button>
-                      <button className="btn ghost xs" title="Выстроить очередь цепочкой в Ганте" disabled={!q.tasks.length} onClick={() => setPlanFor(q)}>Гант</button>
-                    </div>
+      {byProjectMode ? (
+        <>
+          {projectGroups.length === 0 && <div className="card muted center">Никого не найдено</div>}
+          {projectGroups.map((g) => {
+            const collapsed = collapsedProjects.has(g.groupId);
+            return (
+              <div key={g.groupId} className={`load-group proj-group card ${collapsed ? 'collapsed' : ''}`}>
+                <div className="proj-group-head" onClick={() => setCollapsedProjects(toggle(collapsedProjects, g.groupId))}>
+                  <span className="load-caret">{collapsed ? '▸' : '▾'}</span>
+                  <DepartmentDot color={g.color || 'var(--muted)'} size={10} />
+                  <span className="proj-group-name">{g.title}</span>
+                  {g.leadName && <span className="chip accent lead-chip" title="Руководитель проекта">РП: {g.leadName}</span>}
+                  <div className="proj-group-stats">
+                    <span><b>{g.open}</b> открыто</span>
+                    <span><b className={g.working ? 'accent-text' : ''}>{g.working}</b> в работе</span>
+                    <span><b className={g.overdue ? 'danger-text' : ''}>{g.overdue}</b> просрочено</span>
+                    <span><b className={g.idleEmployees ? 'warn-text' : ''}>{g.idleEmployees}</b> простаивают</span>
                   </div>
-                  {open && <InlineQueue queue={q} onChanged={reload} />}
+                  {onDistributeProject && (
+                    <button
+                      type="button"
+                      className="btn ghost xs proj-dist-btn"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        onDistributeProject(g.groupId);
+                      }}
+                    >
+                      Распределить в этом проекте →
+                    </button>
+                  )}
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-      {planFor && <PlanModal queue={planFor} onClose={() => setPlanFor(null)} />}
+                {!collapsed && (
+                  <div className="load-list">
+                    {g.rows.map((row) => {
+                      const key = `${g.groupId}:${row.queue.employee.id}`;
+                      return (
+                        <LoadEmployeeRow
+                          key={key}
+                          q={row.queue}
+                          s={row.stats}
+                          norm={norm}
+                          totalOpen={row.totalOpen}
+                          isProjectLead={g.leadId !== null && g.leadId === row.queue.employee.id}
+                          open={expanded.has(key)}
+                          onToggle={() => setExpanded(toggle(expanded, key))}
+                          onOpenEmp={() => onOpen(row.queue.employee.id)}
+                          onOpenTask={openTask}
+                          onStart={start}
+                          onPick={() => setPickFor(row.queue)}
+                          onPlan={() => setPlanFor({ queue: row.queue, project: g.groupId })}
+                          projectScope={g.groupId}
+                          onChanged={reload}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </>
+      ) : (
+        <>
+          {sorted.length === 0 && <div className="card muted center">Никого не найдено</div>}
+          {grouped.map((g) => (
+            <div key={g.team || 'all'} className="load-group">
+              {g.team && <div className="load-group-title">{g.team} <span className="muted">· {g.items.length}</span></div>}
+              <div className="load-list card">
+                {g.items.map(({ q, s }) => {
+                  const key = `team:${q.employee.id}`;
+                  return (
+                    <LoadEmployeeRow
+                      key={q.employee.id}
+                      q={q}
+                      s={s}
+                      norm={norm}
+                      open={expanded.has(key)}
+                      onToggle={() => setExpanded(toggle(expanded, key))}
+                      onOpenEmp={() => onOpen(q.employee.id)}
+                      onOpenTask={openTask}
+                      onStart={start}
+                      onPick={() => setPickFor(q)}
+                      onPlan={() => setPlanFor({ queue: q, project })}
+                      projectScope={project}
+                      onChanged={reload}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+      {planFor && <PlanModal queue={planFor.queue} project={planFor.project} onClose={() => setPlanFor(null)} />}
       {pickFor && <PickModal queue={pickFor} onClose={() => setPickFor(null)} />}
     </>
   );
 }
 
+function LoadEmployeeRow({
+  q,
+  s,
+  norm,
+  totalOpen,
+  isProjectLead,
+  open,
+  onToggle,
+  onOpenEmp,
+  onOpenTask,
+  onStart,
+  onPick,
+  onPlan,
+  projectScope,
+  onChanged,
+}: {
+  q: Queue;
+  s: QueueStats;
+  norm: number;
+  totalOpen?: number;
+  isProjectLead?: boolean;
+  open: boolean;
+  onToggle: () => void;
+  onOpenEmp: () => void;
+  onOpenTask: (id: number) => void;
+  onStart: (t: Task) => void;
+  onPick: () => void;
+  onPlan: () => void;
+  projectScope: number | null;
+  onChanged: () => void;
+}) {
+  const e = q.employee;
+  const cur = s.working[0];
+  return (
+    <div className={`load-row ${open ? 'open' : ''} ${s.absent ? 'absent' : ''} ${e.is_buffer ? 'buffer' : ''}`}>
+      <div className="load-main" onClick={onToggle}>
+        <span className="load-caret">{open ? '▾' : '▸'}</span>
+        <Avatar name={e.name} icon={e.photo} size={30} />
+        <div className="load-who">
+          <div className="emp-name">
+            {e.name}
+            {isProjectLead && <span className="chip accent lead-chip" title="Руководитель этого проекта">РП</span>}
+            {!!e.is_buffer && <span className="chip warn buffer-chip">буфер</span>}
+          </div>
+          <div className="load-who-sub"><AbsenceBadge employee={e} compact /><span className="muted small">{e.position || ''}</span></div>
+        </div>
+        <LoadBar stats={s} norm={norm} totalOpen={totalOpen} />
+        <div className="load-now">
+          {cur ? (
+            <button className="link load-task" onClick={(ev) => { ev.stopPropagation(); onOpenTask(cur.id); }} title={cur.title}>
+              <span className="dot-work" />#{cur.id} {cur.title}{s.working.length > 1 && <span className="muted"> +{s.working.length - 1}</span>}
+            </button>
+          ) : s.next && !s.absent ? (
+            <span className="load-task muted">
+              следующая: <button className="link" onClick={(ev) => { ev.stopPropagation(); onOpenTask(s.next!.id); }}>#{s.next.id} {s.next.title}</button>
+              <button className="btn xs primary" onClick={(ev) => { ev.stopPropagation(); void onStart(s.next!); }}>Начать</button>
+            </span>
+          ) : (
+            <span className="muted small">{s.absent ? 'отсутствует' : 'очередь пуста'}</span>
+          )}
+        </div>
+        <div className="load-nums">
+          <span title="В работе"><b className="accent-text">{s.working.length}</b> в раб.</span>
+          {s.estHours > 0 && <span title="Сумма оценок открытых задач"><b>{s.estHours}</b> ч</span>}
+        </div>
+        <div className="load-flags"><Flags s={s} /></div>
+        <div className="load-actions" onClick={(ev) => ev.stopPropagation()}>
+          <button className="btn ghost xs" title="Канбан сотрудника" onClick={onOpenEmp}>Канбан</button>
+          <button className="btn ghost xs" title="Назначить задачу из отделов" onClick={onPick}>+ задача</button>
+          <button className="btn ghost xs" title="Выстроить очередь цепочкой в Ганте" disabled={!q.tasks.length} onClick={onPlan}>Гант</button>
+        </div>
+      </div>
+      {open && <InlineQueue queue={q} project={projectScope} onChanged={onChanged} />}
+    </div>
+  );
+}
+
 /** Раскрытая очередь сотрудника: перестановка задач */
-function InlineQueue({ queue, onChanged }: { queue: Queue; onChanged: () => void }) {
+function InlineQueue({ queue, project, onChanged }: { queue: Queue; project: number | null; onChanged: () => void }) {
   const { toast } = useApp();
   const [tasks, setTasks] = useState(queue.tasks);
   useEffect(() => setTasks(queue.tasks), [queue.tasks]);
@@ -232,7 +389,10 @@ function InlineQueue({ queue, onChanged }: { queue: Queue; onChanged: () => void
     if (!e.over || e.active.id === e.over.id) return;
     const next = arrayMove(tasks, tasks.findIndex((t) => t.id === e.active.id), tasks.findIndex((t) => t.id === e.over!.id));
     setTasks(next);
-    api.put(`/queues/${queue.employee.id}`, { taskIds: next.map((t) => t.id) }).then(onChanged).catch((err) => toast(err.message, 'error'));
+    api
+      .put(`/queues/${queue.employee.id}${project !== null ? `?project=${project}` : ''}`, { taskIds: next.map((t) => t.id) })
+      .then(onChanged)
+      .catch((err) => toast(err.message, 'error'));
   };
   if (!tasks.length) return <div className="load-queue muted small">Очередь пуста</div>;
   return (
@@ -264,11 +424,25 @@ export function DistributeView({ queues, norm, reload, project }: { queues: Queu
   const [confirm, setConfirm] = useState<{ ids: number[]; emp: Employee } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const leadId =
+    project !== null && project !== undefined && project > 0
+      ? meta?.departments.find((d) => d.group_id === project)?.lead_id ?? null
+      : null;
+
   useEffect(() => {
     if (source !== FREE) return;
     api
       .get<Task[]>('/tasks?scope=departments')
-      .then((ts) => setFreeTasks(ts.filter((t) => !t.is_employee && t.status !== 5 && t.status !== 7 && (!project || t.group_id === project))))
+      .then((ts) =>
+        setFreeTasks(
+          ts.filter((t) => {
+            if (t.is_employee || t.status === 5 || t.status === 7) return false;
+            if (project === null || project === undefined) return true;
+            if (project === 0) return !t.group_id;
+            return t.group_id === project;
+          }),
+        ),
+      )
       .catch((e) => toast(e.message, 'error'));
   }, [source, queues, toast, project]);
   useEffect(() => setSelected(new Set()), [source]);
@@ -281,6 +455,11 @@ export function DistributeView({ queues, norm, reload, project }: { queues: Queu
     .filter((q) => !targetSearch || q.employee.name.toLowerCase().includes(targetSearch.toLowerCase()))
     .map((q) => ({ q, s: queueStats(meta, q, norm) }))
     .sort((a, b) => {
+      if (leadId !== null) {
+        const aLead = a.q.employee.id === leadId ? 0 : 1;
+        const bLead = b.q.employee.id === leadId ? 0 : 1;
+        if (aLead !== bLead) return aLead - bLead;
+      }
       if (targetSort === 'name') return a.q.employee.name.localeCompare(b.q.employee.name);
       if (targetSort === 'team') return teamOf(a.q.employee).localeCompare(teamOf(b.q.employee)) || a.s.open - b.s.open;
       // Сначала свободные: отсутствующие — в конец
@@ -375,7 +554,15 @@ export function DistributeView({ queues, norm, reload, project }: { queues: Queu
           )}
           <div className="dist-target-list">
             {targets.map(({ q, s }) => (
-              <DistTarget key={q.employee.id} q={q} s={s} norm={norm} selectedCount={selected.size} onAssign={() => assign([...selected], q.employee)} />
+              <DistTarget
+                key={q.employee.id}
+                q={q}
+                s={s}
+                norm={norm}
+                isLead={leadId !== null && q.employee.id === leadId}
+                selectedCount={selected.size}
+                onAssign={() => assign([...selected], q.employee)}
+              />
             ))}
           </div>
         </section>
@@ -414,14 +601,19 @@ function DistTask({ task: t, meta, checked, onCheck, onOpen }: { task: Task; met
   );
 }
 
-function DistTarget({ q, s, norm, selectedCount, onAssign }: { q: Queue; s: QueueStats; norm: number; selectedCount: number; onAssign: () => void }) {
+function DistTarget({ q, s, norm, isLead, selectedCount, onAssign }: { q: Queue; s: QueueStats; norm: number; isLead?: boolean; selectedCount: number; onAssign: () => void }) {
   const { setNodeRef, isOver } = useDroppable({ id: `emp:${q.employee.id}` });
   const e = q.employee;
   return (
     <div ref={setNodeRef} className={`dist-target ${isOver ? 'over' : ''} ${s.absent ? 'absent' : ''}`}>
       <Avatar name={e.name} icon={e.photo} size={28} />
       <div className="dist-target-main">
-        <div className="emp-name">{e.name}{!!e.is_buffer && <span className="chip warn buffer-chip">буфер</span>} <AbsenceBadge employee={e} compact /></div>
+        <div className="emp-name">
+          {e.name}
+          {isLead && <span className="chip accent lead-chip" title="Руководитель этого проекта">РП</span>}
+          {!!e.is_buffer && <span className="chip warn buffer-chip">буфер</span>}
+          <AbsenceBadge employee={e} compact />
+        </div>
         <div className="dist-target-sub">
           <LoadBar stats={s} norm={norm} />
           <span className="muted small">{s.working.length} в раб.{s.overdue ? ` · ${s.overdue} просроч.` : ''}</span>

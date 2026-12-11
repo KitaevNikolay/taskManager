@@ -18,12 +18,18 @@ const COL = 'col:';
 const DROP = 'drop:';
 const hashParam = (k: string) => new URLSearchParams(window.location.hash.split('?')[1] || '').get(k);
 const readEmployeeFromHash = () => Number(hashParam('employee')) || null;
-/** Проект (группа Б24) для «среза» очереди: из адреса, иначе последний выбранный */
+const parseProject = (raw: string | null): number | null => {
+  if (raw === null || raw === '') return null;
+  if (raw === '0') return 0;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+/** Проект (группа Б24) для «среза» очереди: из адреса, иначе последний выбранный (0 — «Без проекта») */
 const readProject = (): number | null => {
-  const fromHash = Number(hashParam('project')) || null;
-  if (fromHash) return fromHash;
+  const fromHash = parseProject(hashParam('project'));
+  if (fromHash !== null) return fromHash;
   try {
-    return Number(localStorage.getItem('queues-project')) || null;
+    return parseProject(localStorage.getItem('queues-project'));
   } catch {
     return null;
   }
@@ -64,7 +70,7 @@ export function QueuesPage() {
     const emp = next.employee !== undefined ? next.employee : selected;
     const proj = next.project !== undefined ? next.project : project;
     const params = new URLSearchParams();
-    if (proj) params.set('project', String(proj));
+    if (proj !== null) params.set('project', String(proj));
     if (emp) params.set('employee', String(emp));
     const qs = params.toString();
     window.history.replaceState(null, '', `#/queues${qs ? `?${qs}` : ''}`);
@@ -76,24 +82,47 @@ export function QueuesPage() {
   const pickProject = (id: number | null) => {
     setProject(id);
     try {
-      if (id) localStorage.setItem('queues-project', String(id));
+      if (id !== null) localStorage.setItem('queues-project', String(id));
       else localStorage.removeItem('queues-project');
     } catch { /* приватный режим — просто не запомним */ }
     writeHash({ project: id });
   };
   useEffect(() => {
-    const h = () => setSelected(readEmployeeFromHash());
+    const h = () => {
+      setSelected(readEmployeeFromHash());
+      const rawProj = hashParam('project');
+      if (rawProj !== null) {
+        const nextProj = parseProject(rawProj);
+        setProject(nextProj);
+        try {
+          if (nextProj !== null) localStorage.setItem('queues-project', String(nextProj));
+          else localStorage.removeItem('queues-project');
+        } catch { /* приватный режим */ }
+      } else {
+        setProject(readProject());
+      }
+    };
     window.addEventListener('hashchange', h);
     return () => window.removeEventListener('hashchange', h);
   }, []);
 
   const load = () =>
     api
-      .get<Queue[]>('/queues' + (project ? `?project=${project}` : ''))
+      .get<Queue[]>('/queues' + (project !== null ? `?project=${project}` : ''))
       .then(setQueues)
       .catch((e) => toast(e.message, 'error'));
   useEffect(() => void load(), [version, project]); // eslint-disable-line
   useEffect(() => void api.get<{ loadNorm: number }>('/settings').then((s) => setNorm(s.loadNorm || 8)), []);
+
+  const projectLabel = (id: number) =>
+    id === 0
+      ? 'Без проекта'
+      : meta?.departments.find((d) => d.group_id === id)?.title
+        || queues?.flatMap((q) => q.tasks).find((t) => t.group_id === id)?.group_name
+        || `Проект #${id}`;
+  const showProjectSelect = Boolean(
+    meta?.departments.length || project !== null || queues?.some((q) => q.tasks.length > 0),
+  );
 
   const emp = employees.find((e) => e.id === selected);
   if (emp) {
@@ -124,19 +153,23 @@ export function QueuesPage() {
           {MODES.map((m) => <button key={m.id} className={mode === m.id ? 'active' : ''} title={m.hint} onClick={() => setMode(m.id)}>{m.label}</button>)}
         </div>
         <div className="toolbar">
-          {!!meta?.departments.length && (
+          {showProjectSelect && (
             <select
               value={project ?? ''}
-              onChange={(e) => pickProject(e.target.value ? Number(e.target.value) : null)}
-              title="Показать очередь по проекту: только задачи этого отдела"
+              onChange={(e) => pickProject(e.target.value === '' ? null : Number(e.target.value))}
+              title="Показать очередь по проекту: только задачи этого проекта"
             >
               <option value="">Все проекты</option>
-              {meta.departments.map((d) => <option key={d.id} value={d.group_id}>{d.title}</option>)}
+              {meta?.departments.map((d) => <option key={d.id} value={d.group_id}>{d.title}</option>)}
+              {project !== null && project > 0 && !meta?.departments.some((d) => d.group_id === project) && (
+                <option value={project}>{projectLabel(project)}</option>
+              )}
+              <option value="0">Без проекта</option>
             </select>
           )}
-          {project && (
+          {project !== null && (
             <span className="chip accent" title="Очередь показана только по этому проекту">
-              {meta?.departments.find((d) => d.group_id === project)?.title || `проект ${project}`}
+              {projectLabel(project)}
             </span>
           )}
           <select value="" onChange={(e) => e.target.value && select(Number(e.target.value))} title="Открыть канбан сотрудника">
@@ -150,11 +183,21 @@ export function QueuesPage() {
       ) : queues.length === 0 ? (
         <div className="card muted">Нет сотрудников. <a href="#/employees">Добавить →</a></div>
       ) : mode === 'load' ? (
-        <LoadView queues={queues} norm={norm} onOpen={select} reload={load} />
+        <LoadView
+          queues={queues}
+          norm={norm}
+          project={project}
+          onOpen={select}
+          reload={load}
+          onDistributeProject={(groupId) => {
+            pickProject(groupId);
+            setMode('distribute');
+          }}
+        />
       ) : mode === 'distribute' ? (
         <DistributeView queues={queues} norm={norm} reload={load} project={project} />
       ) : (
-        <AllQueues onOpen={select} queues={queues} setQueues={setQueues} />
+        <AllQueues onOpen={select} queues={queues} setQueues={setQueues} project={project} />
       )}
     </div>
   );
@@ -162,7 +205,7 @@ export function QueuesPage() {
 
 /** Все очереди: колонки сотрудников (порядок меняется перетаскиванием за шапку),
  *  задачи переставляются внутри очереди и переносятся между сотрудниками (= смена ответственного в Б24) */
-function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void; queues: Queue[]; setQueues: (q: Queue[]) => void }) {
+function AllQueues({ onOpen, queues, setQueues, project }: { onOpen: (id: number) => void; queues: Queue[]; setQueues: (q: Queue[]) => void; project: number | null }) {
   const { toast, bump, reloadEmployees } = useApp();
   const [search, setSearch] = useState('');
   const [planFor, setPlanFor] = useState<Queue | null>(null);
@@ -205,7 +248,8 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
     [shown, teams, groupByTeam],
   );
 
-  const saveOrder = (empId: number, tasks: Task[]) => api.put(`/queues/${empId}`, { taskIds: tasks.map((t) => t.id) });
+  const saveOrder = (empId: number, tasks: Task[]) =>
+    api.put(`/queues/${empId}${project !== null ? `?project=${project}` : ''}`, { taskIds: tasks.map((t) => t.id) });
 
   const reset = () => {
     setActiveTask(null);
@@ -319,7 +363,7 @@ function AllQueues({ onOpen, queues, setQueues }: { onOpen: (id: number) => void
           {activeCol && <div className="queue card dragging-col"><QueueHeader employee={activeCol.employee} /></div>}
         </DragOverlay>
       </DndContext>
-      {planFor && <PlanModal queue={planFor} onClose={() => setPlanFor(null)} />}
+      {planFor && <PlanModal queue={planFor} project={project} onClose={() => setPlanFor(null)} />}
       {pickFor && <PickModal queue={pickFor} onClose={() => setPickFor(null)} />}
     </>
   );
@@ -419,13 +463,21 @@ export function SortableItem({ task, index }: { task: Task; index: number }) {
 
 interface PlanRow { taskId: number; title: string; days: number; start: string; end: string; deadline: string | null; conflict: boolean }
 
-export function PlanModal({ queue, onClose }: { queue: Queue; onClose: () => void }) {
-  const { toast, bump } = useApp();
+export function PlanModal({ queue, project = null, onClose }: { queue: Queue; project?: number | null; onClose: () => void }) {
+  const { toast, bump, meta } = useApp();
   const [startDate, setStartDate] = useState(toYmd(new Date().toISOString()));
   const [link, setLink] = useState(true);
   const [plan, setPlan] = useState<PlanRow[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const url = `/queues/${queue.employee.id}/plan`;
+  const url = `/queues/${queue.employee.id}/plan${project !== null ? `?project=${project}` : ''}`;
+  const projectLabel =
+    project === null
+      ? null
+      : project === 0
+        ? 'Без проекта'
+        : meta?.departments.find((d) => d.group_id === project)?.title
+          || queue.tasks.find((t) => t.group_id === project)?.group_name
+          || `Проект #${project}`;
 
   useEffect(() => {
     api.post<{ plan: PlanRow[] }>(url, { startDate }).then((r) => setPlan(r.plan)).catch((e) => toast(e.message, 'error'));
@@ -449,7 +501,12 @@ export function PlanModal({ queue, onClose }: { queue: Queue; onClose: () => voi
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal card" onClick={(e) => e.stopPropagation()}>
-        <h2>Цепочка задач: {queue.employee.name}</h2>
+        <h2>Цепочка задач: {queue.employee.name}{projectLabel ? ` — ${projectLabel}` : ''}</h2>
+        {projectLabel && (
+          <div className="form-hint">
+            Планируются только задачи проекта «{projectLabel}» — задачи из других проектов не затрагиваются.
+          </div>
+        )}
         <p className="muted small">
           Задачи из очереди (кроме стоящих на паузе, отложенных и ждущих контроля) встают друг за другом по рабочим дням. Длительность берётся из оценки времени, затем из текущего плана, иначе — значение по умолчанию из настроек.
         </p>

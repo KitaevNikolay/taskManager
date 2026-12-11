@@ -25,11 +25,12 @@ export function ColorPicker({ value, onChange }: { value: string; onChange: (c: 
 
 /** Добавление отдела по ID группы Битрикс24 */
 export function DepartmentAdd({ onAdded, onCancel }: { onAdded: (d: Department) => void; onCancel?: () => void }) {
-  const { toast, meta } = useApp();
+  const { toast, meta, employees, reloadEmployees } = useApp();
   const [groupId, setGroupId] = useState('');
   const [info, setInfo] = useState<GroupInfo | null>(null);
   const [title, setTitle] = useState('');
   const [color, setColor] = useState(DEPARTMENT_COLORS[(meta?.departments.length || 0) % DEPARTMENT_COLORS.length]);
+  const [leadId, setLeadId] = useState('');
   const [busy, setBusy] = useState(false);
   const [suggest, setSuggest] = useState<Suggestion[]>([]);
 
@@ -54,8 +55,14 @@ export function DepartmentAdd({ onAdded, onCancel }: { onAdded: (d: Department) 
     e.preventDefault();
     setBusy(true);
     try {
-      const d = await api.post<Department>('/departments', { group_id: Number(groupId), title, color });
+      const d = await api.post<Department>('/departments', {
+        group_id: Number(groupId),
+        title,
+        color,
+        lead_id: leadId ? Number(leadId) : null,
+      });
       toast(`Отдел «${d.title}» добавлен, подтягиваю задачи…`, 'ok');
+      reloadEmployees();
       onAdded(d);
     } catch (err: any) {
       toast(err.message, 'error');
@@ -89,6 +96,13 @@ export function DepartmentAdd({ onAdded, onCancel }: { onAdded: (d: Department) 
             Группа найдена{info.name ? `: «${info.name}»` : ''}. Стадии канбана: {info.stages.length ? info.stages.map((s) => s.title).join(' → ') : 'нет (канбан в группе не настроен)'}
           </div>
           <label className="field"><span>Название отдела в приложении</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
+          <label className="field">
+            <span>Руководитель проекта</span>
+            <select value={leadId} onChange={(e) => setLeadId(e.target.value)}>
+              <option value="">Не назначен</option>
+              {employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
+            </select>
+          </label>
           <div className="field"><span>Цвет — им отмечаются задачи отдела на карточках</span><ColorPicker value={color} onChange={setColor} /></div>
         </>
       )}
@@ -102,7 +116,7 @@ export function DepartmentAdd({ onAdded, onCancel }: { onAdded: (d: Department) 
 
 /** Отделы пользователя в личном кабинете */
 export function DepartmentsSettings() {
-  const { toast, reloadMeta, bump, version } = useApp();
+  const { toast, employees, reloadMeta, reloadEmployees, bump, version } = useApp();
   const [list, setList] = useState<Department[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [edit, setEdit] = useState<Department | null>(null);
@@ -110,12 +124,12 @@ export function DepartmentsSettings() {
 
   const load = () => api.get<Department[]>('/departments').then(setList).catch((e) => toast(e.message, 'error'));
   useEffect(() => void load(), [version]); // eslint-disable-line
-  const changed = () => { load(); reloadMeta(); bump(); };
+  const changed = () => { load(); reloadMeta(); reloadEmployees(); bump(); };
 
   const save = async () => {
     if (!edit) return;
     try {
-      await api.put(`/departments/${edit.id}`, { title: edit.title, color: edit.color });
+      await api.put(`/departments/${edit.id}`, { title: edit.title, color: edit.color, lead_id: edit.lead_id ?? null });
       setEdit(null);
       changed();
     } catch (e: any) {
@@ -150,6 +164,16 @@ export function DepartmentsSettings() {
           {edit?.id === d.id ? (
             <div className="dep-edit">
               <input value={edit.title} onChange={(e) => setEdit({ ...edit, title: e.target.value })} />
+              <label className="field">
+                <span>Руководитель проекта</span>
+                <select
+                  value={edit.lead_id ?? ''}
+                  onChange={(e) => setEdit({ ...edit, lead_id: e.target.value ? Number(e.target.value) : null })}
+                >
+                  <option value="">Не назначен</option>
+                  {employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
+                </select>
+              </label>
               <ColorPicker value={edit.color} onChange={(c) => setEdit({ ...edit, color: c })} />
               <div className="row">
                 <button className="btn sm primary" onClick={save}>Сохранить</button>
@@ -160,7 +184,10 @@ export function DepartmentsSettings() {
             <>
               <DepartmentDot color={d.color} size={12} />
               <div className="dep-row-main">
-                <b>{d.title}</b>
+                <div className="dep-row-title">
+                  <b>{d.title}</b>
+                  {d.lead_name && <span className="chip accent lead-chip" title="Руководитель проекта">РП: {d.lead_name}</span>}
+                </div>
                 <div className="muted small">группа #{d.group_id} · {d.open_count ?? 0} откр. задач{d.stages_count ? ` · ${d.stages_count} стадий` : ' · нет стадий канбана'}</div>
               </div>
               <button className="btn ghost xs" disabled={i === 0} title="Выше" onClick={() => move(i, -1)}>↑</button>
