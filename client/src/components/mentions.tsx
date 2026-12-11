@@ -54,10 +54,11 @@ function suggestion(kind: MentionKind, ctx: RefObject<MentionCtx>): Omit<Suggest
   return {
     char,
     pluginKey: new PluginKey(`mention-${kind}`),
-    allowSpaces: kind === 'note', // названия заметок с пробелами; у задач и людей ищем по одному слову
+    allowSpaces: true, // ищем по полному ФИО (@Иванов Иван), словам задачи (#реклама яндекс) и названию заметки
     debounce: 120,
     items: async ({ query }) => {
       const q = query.trim();
+      if (q.length > 50) return [];
       const list = await api.get<Item[]>(`/notes/suggest?kind=${kind}&q=${encodeURIComponent(q)}&except=${ctx.current.except || 0}`).catch(() => [] as Item[]);
       if (kind === 'note' && q && ctx.current.createNote && !list.some((i) => i.label.toLowerCase() === q.toLowerCase())) {
         list.push({ id: 0, label: q, create: true });

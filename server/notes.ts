@@ -2,9 +2,11 @@ import { Router } from 'express';
 import { q } from './db.ts';
 import { runRulesFor } from './alerts.ts';
 import { ABSENCE_NAMES, isYmd, mskParts, todayYmd } from './calendar.ts';
-import { SCOPE_SQL } from './scope.ts';
+import { assertEmployee, SCOPE_SQL } from './scope.ts';
 import { STATUS_NAMES } from './sync.ts';
 import { buildVault, exportToDir, noteLabel, scheduleVaultExport, setVaultEnabled, userVaultDir, vaultState, zip } from './vault.ts';
+import { getBothubConfig, sliceNoteManual, sliceNoteWithBothub, type SlicerDepartment, type SlicerEmployee } from './taskSlicer.ts';
+import { createBitrixTask, getUploadFolderId, type CreatedBitrixTask, type TaskUploadFile } from './taskCreate.ts';
 
 export const notesApi = Router();
 
@@ -137,13 +139,28 @@ notesApi.get('/notes/suggest', (req, res) => {
       .map((e) => ({ id: e.id, label: e.name, sub: e.position || e.department || '' })));
   }
   if (kind === 'task') {
-    // Сначала открытые и недавно изменённые; число — поиск по началу ID
-    const rows = q.all<any>(
-      `SELECT t.id, t.title, t.status, t.responsible_name FROM tasks t WHERE ${SCOPE_SQL()}
-       ORDER BY (t.status IN (5,7)), t.changed_date DESC`, u, u,
-    );
+    // Сначала открытые и недавно изменённые; число — поиск по началу ID; фильтрация по словам
     const byId = /^\d+$/.test(s);
-    return res.json(rows.filter((t) => (byId ? String(t.id).startsWith(s) : hit(t.title))).slice(0, LIMIT)
+    const words = s ? s.split(/\s+/).filter(Boolean) : [];
+    const whereExtra = byId
+      ? ' AND CAST(t.id AS TEXT) LIKE ?'
+      : words.length
+        ? ` AND LOWER(t.title) LIKE ?`
+        : '';
+    const extraParam = byId ? [`${s}%`] : words.length ? [`%${words[0]}%`] : [];
+    const rows = q.all<any>(
+      `SELECT t.id, t.title, t.status, t.responsible_name FROM tasks t WHERE ${SCOPE_SQL()}${whereExtra}
+       ORDER BY (t.status IN (5,7)), t.changed_date DESC LIMIT 80`, u, u, ...extraParam,
+    );
+    const filtered = byId
+      ? rows
+      : words.length > 1
+        ? rows.filter((t) => {
+            const hay = `${t.id} ${t.title || ''}`.toLowerCase();
+            return words.every((w) => hay.includes(w));
+          })
+        : rows;
+    return res.json(filtered.slice(0, LIMIT)
       .map((t) => ({ id: t.id, label: t.title, sub: [STATUS_NAMES[t.status], t.responsible_name].filter(Boolean).join(' · ') })));
   }
   if (kind === 'note') {
@@ -223,6 +240,166 @@ notesApi.post('/notes/daily', (req, res) => {
   res.json(parseNote(q.get('SELECT * FROM notes WHERE id = ?', id)));
 });
 
+// ---------- Блокнот созвона ----------
+notesApi.post('/notes/callpad', (req, res) => {
+  const u = uid(req);
+  const ts = new Date();
+  const day = todayYmd();
+  const hm = ts.toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
+  const customTitle = String(req.body?.title || '').trim().slice(0, 200);
+  const title = customTitle || `Созвон ${fmtYmd(day).slice(0, 5)} ${hm}`;
+  const html = [
+    '<p><strong>Участники / Контекст:</strong> </p>',
+    '<h2>Заметки по ходу</h2><ul><li><p></p></li></ul>',
+    '<h2>Договорённости</h2><ul data-type="taskList"><li data-type="taskItem" data-checked="false"><p></p></li></ul>',
+  ].join('');
+  const id = q.tx(() => {
+    const tabId = ensureTab(u, 'Созвоны');
+    q.run('UPDATE notes SET sort_order = sort_order + 1 WHERE tab_id = ?', tabId);
+    const r = q.run(
+      `INSERT INTO notes(tab_id, title, content, content_text, sort_order, created_at, updated_at) VALUES(?,?,?,?,0,?,?)`,
+      tabId, title, html, htmlToText(html), now(), now(),
+    );
+    return Number(r.lastInsertRowid);
+  });
+  scheduleVaultExport(u);
+  res.json(parseNote(q.get(`${LIST_SQL} WHERE n.id = ?`, id)));
+});
+
+// ---------- Напоминания по всем табам ----------
+notesApi.get('/notes/reminders/count', (req, res) => {
+  const u = uid(req);
+  const today = todayYmd();
+  const row = q.get<{ total: number; overdue: number }>(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN n.remind_on <= ? THEN 1 ELSE 0 END) AS overdue
+     FROM notes n JOIN note_tabs t ON t.id = n.tab_id
+     WHERE t.user_id = ? AND n.done = 0 AND n.remind_on IS NOT NULL`,
+    today, u,
+  );
+  res.json({ total: row?.total || 0, overdue: row?.overdue || 0 });
+});
+
+// ---------- Пайплайн нарезки конспекта в задачи Б24 ----------
+function slicerContext(userId: number): { employees: SlicerEmployee[]; departments: SlicerDepartment[] } {
+  const employees = q.all<SlicerEmployee>(
+    'SELECT id, name, department, position, is_buffer FROM employees WHERE user_id = ? ORDER BY sort_order, name',
+    userId,
+  );
+  const deps = q.all<SlicerDepartment>(
+    'SELECT group_id, title FROM departments WHERE user_id = ? ORDER BY sort_order, id',
+    userId,
+  );
+  const seen = new Set(deps.map((d) => d.group_id));
+  const ext = q.all<{ group_id: number; title: string }>(
+    `SELECT DISTINCT t.group_id, t.group_name AS title FROM tasks t
+     WHERE ${SCOPE_SQL()} AND t.group_id > 0 AND t.group_name IS NOT NULL AND t.group_name != '' AND t.status NOT IN (5,7)`,
+    userId, userId,
+  );
+  for (const g of ext) {
+    if (!seen.has(g.group_id)) {
+      seen.add(g.group_id);
+      deps.push({ group_id: g.group_id, title: g.title });
+    }
+  }
+  return { employees, departments: deps };
+}
+
+notesApi.get('/notes/task-pipeline/status', (_req, res) => {
+  const cfg = getBothubConfig();
+  res.json({
+    aiEnabled: Boolean(cfg.token),
+    model: cfg.token ? cfg.model : null,
+    filesEnabled: getUploadFolderId() !== null,
+  });
+});
+
+notesApi.post('/notes/slice-tasks', async (req, res) => {
+  const u = uid(req);
+  const text = String(req.body?.text || '').trim();
+  if (!text) throw new BadRequest('Передайте текст для нарезки задач');
+  const mode = req.body?.mode === 'manual' ? 'manual' : 'ai';
+  const defaultGroupId = Number(req.body?.defaultGroupId) > 0 ? Number(req.body.defaultGroupId) : null;
+  const { employees, departments } = slicerContext(u);
+
+  if (mode === 'manual') {
+    return res.json({
+      mode: 'manual',
+      tasks: sliceNoteManual(text, employees, departments, defaultGroupId),
+    });
+  }
+  const result = await sliceNoteWithBothub(text, employees, departments, { defaultGroupId });
+  res.json(result);
+});
+
+notesApi.post('/notes/create-tasks', async (req, res) => {
+  const u = uid(req);
+  const rawTasks = Array.isArray(req.body?.tasks) ? req.body.tasks : [];
+  if (!rawTasks.length) throw new BadRequest('Список задач пуст');
+  if (rawTasks.length > 25) throw new BadRequest('За один раз можно создать не более 25 задач');
+
+  const noteId = req.body?.noteId ? ownNote(u, Number(req.body.noteId)) : null;
+
+  // Проверяем исполнителей заранее (tenant isolation)
+  const prepared = rawTasks.map((item: any, idx: number) => {
+    const title = String(item?.title || '').trim();
+    if (!title) throw new BadRequest(`Задача #${idx + 1}: укажите название`);
+    const responsibleId = Number(item?.responsibleId);
+    if (!Number.isInteger(responsibleId) || responsibleId <= 0) {
+      throw new BadRequest(`Задача «${title.slice(0, 40)}»: выберите исполнителя`);
+    }
+    assertEmployee(u, responsibleId);
+    const groupId = item?.groupId ? Number(item.groupId) : null;
+    const deadline = item?.deadline ? String(item.deadline).trim() : null;
+    if (deadline && !isYmd(deadline)) throw new BadRequest(`Задача «${title.slice(0, 40)}»: некорректный срок`);
+    const files: TaskUploadFile[] = Array.isArray(item?.files)
+      ? item.files
+          .filter((f: any) => f && typeof f.name === 'string' && typeof f.content === 'string')
+          .slice(0, 10)
+          .map((f: any) => ({ name: f.name, content: f.content, type: typeof f.type === 'string' ? f.type : undefined }))
+      : [];
+    return {
+      title,
+      description: String(item?.description || '').trim(),
+      responsibleId,
+      groupId: groupId && groupId > 0 ? groupId : null,
+      deadline,
+      files,
+    };
+  });
+
+  const created: CreatedBitrixTask[] = [];
+  const failed: { index: number; title: string; error: string }[] = [];
+
+  for (let i = 0; i < prepared.length; i++) {
+    const item = prepared[i];
+    try {
+      const r = await createBitrixTask({ userId: u, ...item });
+      created.push(r);
+    } catch (e: any) {
+      failed.push({ index: i, title: item.title, error: e?.message || 'Ошибка создания задачи' });
+    }
+  }
+
+  let updatedNote: any = null;
+  if (noteId && created.length > 0) {
+    const existing = q.get<{ content: string }>('SELECT content FROM notes WHERE id = ?', noteId);
+    const block = `<p><strong>Созданные задачи:</strong></p><ul>${created
+      .map((t) => `<li><p>${mentionHtml('#', t.taskId, t.title)}</p></li>`)
+      .join('')}</ul>`;
+    const nextContent = `${existing?.content || ''}${block}`;
+    const nextText = htmlToText(nextContent);
+    q.tx(() => {
+      q.run('UPDATE notes SET content = ?, content_text = ?, updated_at = ? WHERE id = ?', nextContent, nextText, now(), noteId);
+      syncLinks(u, noteId, nextContent);
+    });
+    scheduleVaultExport(u);
+    updatedNote = parseNote(q.get(`${LIST_SQL} WHERE n.id = ?`, noteId));
+  }
+
+  res.json({ created, failed, note: updatedNote });
+});
+
 // ---------- Выгрузка в Markdown (Obsidian) ----------
 notesApi.get('/notes/vault', (req, res) => {
   res.json({ ...vaultState(uid(req)), dir: userVaultDir(uid(req)) });
@@ -274,6 +451,12 @@ notesApi.get('/notes', (req, res) => {
     return res.json(q.all(
       `${LIST_SQL} JOIN note_links l ON l.note_id = n.id WHERE t.user_id = ? AND l.kind = ? AND l.target_id = ?
        ORDER BY n.done, n.updated_at DESC`, u, link[1], Number(link[2]),
+    ).map(parseNote));
+  }
+  if (req.query.reminders === '1') {
+    return res.json(q.all(
+      `${LIST_SQL} WHERE t.user_id = ? AND n.done = 0 AND n.remind_on IS NOT NULL
+       ORDER BY n.remind_on ASC, n.updated_at DESC`, u,
     ).map(parseNote));
   }
   const tab = Number(req.query.tab);
@@ -335,9 +518,10 @@ notesApi.put('/notes/:id', (req, res) => {
   res.json(parseNote(q.get('SELECT * FROM notes WHERE id = ?', id)));
 });
 
-/** Быстрые флаги без пересохранения текста: pinned, done, color */
+/** Быстрые флаги без пересохранения всего редактора: pinned, done, color, либо content (живой чекбокс) */
 notesApi.patch('/notes/:id', (req, res) => {
-  const id = ownNote(uid(req), Number(req.params.id));
+  const u = uid(req);
+  const id = ownNote(u, Number(req.params.id));
   const b = req.body || {};
   if ('pinned' in b) q.run('UPDATE notes SET pinned = ? WHERE id = ?', !!b.pinned, id);
   if ('done' in b) {
@@ -345,8 +529,17 @@ notesApi.patch('/notes/:id', (req, res) => {
     if (b.done) q.run('UPDATE alerts SET read_at = ? WHERE note_id = ? AND read_at IS NULL', now(), id);
   }
   if ('color' in b) q.run('UPDATE notes SET color = ? WHERE id = ?', b.color || null, id);
-  scheduleVaultExport(uid(req));
-  res.json(parseNote(q.get('SELECT * FROM notes WHERE id = ?', id)));
+  if ('content' in b) {
+    const content = String(b.content ?? '');
+    if (content.length > MAX_CONTENT) throw new BadRequest('Слишком длинный текст заметки');
+    const text = typeof b.content_text === 'string' ? b.content_text.slice(0, MAX_CONTENT) : htmlToText(content);
+    q.tx(() => {
+      q.run('UPDATE notes SET content = ?, content_text = ?, updated_at = ? WHERE id = ?', content, text, now(), id);
+      syncLinks(u, id, content);
+    });
+  }
+  scheduleVaultExport(u);
+  res.json(parseNote(q.get(`${LIST_SQL} WHERE n.id = ?`, id)));
 });
 
 notesApi.delete('/notes/:id', (req, res) => {

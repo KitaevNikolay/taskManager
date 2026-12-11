@@ -16,16 +16,20 @@ export function safeHtml(html: string) {
 interface Props {
   value: string;
   onChange: (html: string, text: string) => void;
+  /** Возвращает выделенный в редакторе текст (для нарезки выделенного фрагмента в задачи) */
+  onSelectionText?: (selectedText: string) => void;
   placeholder?: string;
   autoFocus?: boolean;
   /** Упоминания: # задача, @ сотрудник, [[ заметка */
   mentions?: MentionCtx;
 }
 
-export function RichEditor({ value, onChange, placeholder, autoFocus, mentions }: Props) {
+export function RichEditor({ value, onChange, onSelectionText, placeholder, autoFocus, mentions }: Props) {
   // useEditor запоминает обработчики при создании — берём актуальный onChange через ref
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const onSelRef = useRef(onSelectionText);
+  onSelRef.current = onSelectionText;
   const mentionsRef = useRef<MentionCtx>(mentions || {});
   mentionsRef.current = mentions || {};
   const editor = useEditor({
@@ -43,6 +47,11 @@ export function RichEditor({ value, onChange, placeholder, autoFocus, mentions }
     content: value,
     autofocus: autoFocus ? 'end' : false,
     onUpdate: ({ editor }) => onChangeRef.current(editor.isEmpty ? '' : editor.getHTML(), editor.getText({ blockSeparator: '\n' })),
+    onSelectionUpdate: ({ editor }) => {
+      if (!onSelRef.current) return;
+      const { from, to, empty } = editor.state.selection;
+      onSelRef.current(empty ? '' : editor.state.doc.textBetween(from, to, '\n').trim());
+    },
     editorProps: { attributes: { class: 'rich-content rich-editable' } },
   });
 

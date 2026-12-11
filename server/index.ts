@@ -19,6 +19,7 @@ if (process.env.TRUST_PROXY) {
   const v = process.env.TRUST_PROXY;
   app.set('trust proxy', v === 'true' ? true : /^\d+$/.test(v) ? Number(v) : v);
 }
+app.use('/api/notes/create-tasks', express.json({ limit: '15mb' }));
 app.use(express.json({ limit: '1mb' }));
 
 // ---------- Авторизация: вход, восстановление пароля — без сессии; остальное API — только после входа ----------

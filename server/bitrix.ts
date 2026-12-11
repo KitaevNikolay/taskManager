@@ -82,6 +82,44 @@ export async function call<T = any>(method: string, params: Record<string, unkno
   }
 }
 
+/** Вызов с JSON-телом (удобно для tasks.task.add и disk.folder.uploadfile с base64-файлами) */
+export async function callJson<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await throttle(() =>
+        fetch(`${WEBHOOK}/${method}.json`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+          signal: AbortSignal.timeout(45000),
+        }),
+      );
+    } catch (e: any) {
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+        continue;
+      }
+      throw new BitrixError('NETWORK', `нет связи с порталом (${e?.cause?.code || e?.name || e?.message})`);
+    }
+    let body: any;
+    try {
+      body = await res.json();
+    } catch {
+      body = { error: 'HTTP_' + res.status, error_description: res.statusText };
+    }
+    if (body.error) {
+      const retryable = body.error === 'QUERY_LIMIT_EXCEEDED' || res.status >= 500;
+      if (retryable && attempt < 4) {
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+        continue;
+      }
+      throw new BitrixError(body.error, body.error_description || body.error);
+    }
+    return body as T;
+  }
+}
+
 /** Вызов, возвращающий только поле result */
 export async function callResult<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   return (await call<{ result: T }>(method, params)).result;
