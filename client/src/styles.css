@@ -421,6 +421,18 @@ input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color:
 .abs-bar span { overflow: hidden; text-overflow: ellipsis; }
 .abs-summary { margin-top: 16px; grid-template-columns: 1fr 380px; }
 @media (max-width: 1000px) { .abs-summary { grid-template-columns: 1fr; } }
+.abs-summary-card { padding: 0; overflow: hidden; }
+.abs-summary-head { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.abs-summary-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.abs-year-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.abs-year-seg button.active { font-weight: 600; }
+.abs-year-seg button.abs-next-year:not(.active) { color: var(--accent); font-weight: 600; }
+.abs-completeness { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.abs-completeness-text { white-space: nowrap; }
+.abs-progress { flex: 1; min-width: 120px; height: 7px; border-radius: 999px; background: var(--info-soft); overflow: hidden; border: 1px solid var(--border); }
+.abs-progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.2s ease; }
+.abs-progress-fill.done { background: var(--ok); }
+.abs-vac-missing { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .dayoff-cell { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .dayoff-cell b { min-width: 22px; text-align: center; font-variant-numeric: tabular-nums; }
 .abs-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }

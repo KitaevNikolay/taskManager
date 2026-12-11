@@ -7,6 +7,7 @@ import { useApp } from '../App';
 import { Avatar } from '../components/TaskCard';
 import { AbsenceBadge } from '../components/AbsenceBadge';
 import { AbsenceImport, TemplateButtons } from '../components/AbsenceImport';
+import { vacationCompleteness } from './absenceSummary';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const VIEW_MONTHS = 2;
@@ -34,19 +35,36 @@ type FormState = { id?: number; employee_id: number; type: AbsenceType; date_fro
 export function AbsencesPage() {
   const { employees, reloadEmployees, toast, version } = useApp();
   const today = toYmd(new Date().toISOString());
+  const currentYear = Number(today.slice(0, 4));
+  const nextYear = currentYear + 1;
   const [start, setStart] = useState(monthStart(today));
+  const [summaryYear, setSummaryYear] = useState(currentYear);
   const [absences, setAbsences] = useState<Absence[]>([]);
+  const [yearAbsences, setYearAbsences] = useState<Absence[]>([]);
+  const [reloadKey, setReloadKey] = useState(0);
   const [form, setForm] = useState<FormState | null>(null);
   const [impactFor, setImpactFor] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
 
   const end = addDays(shiftMonth(start, VIEW_MONTHS), -1);
-  const year = start.slice(0, 4);
-  const loadFrom = start < `${year}-01-01` ? start : `${year}-01-01`;
-  const loadTo = end > `${year}-12-31` ? end : `${year}-12-31`;
+  const reload = () => setReloadKey((k) => k + 1);
 
-  const load = () => api.get<Absence[]>(`/absences?from=${loadFrom}&to=${loadTo}`).then(setAbsences).catch((e) => toast(e.message, 'error'));
-  useEffect(() => void load(), [loadFrom, loadTo, version]); // eslint-disable-line
+  useEffect(() => {
+    let cancelled = false;
+    api.get<Absence[]>(`/absences?from=${start}&to=${end}`)
+      .then((d) => { if (!cancelled) setAbsences(d); })
+      .catch((e) => { if (!cancelled) toast(e.message, 'error'); });
+    return () => { cancelled = true; };
+  }, [start, end, version, reloadKey]); // eslint-disable-line
+
+  useEffect(() => {
+    let cancelled = false;
+    const y = String(summaryYear).padStart(4, '0');
+    api.get<Absence[]>(`/absences?from=${y}-01-01&to=${y}-12-31`)
+      .then((d) => { if (!cancelled) setYearAbsences(d); })
+      .catch((e) => { if (!cancelled) toast(e.message, 'error'); });
+    return () => { cancelled = true; };
+  }, [summaryYear, version, reloadKey]); // eslint-disable-line
 
   const days = useMemo(() => {
     const out: string[] = [];
@@ -56,13 +74,19 @@ export function AbsencesPage() {
 
   const afterSave = (saved: Absence | null, isNew: boolean) => {
     setForm(null);
-    load();
+    reload();
     reloadEmployees();
     if (saved && isNew) setImpactFor(saved.id);
   };
 
   const openNew = (employee_id?: number, date?: string) =>
     setForm({ employee_id: employee_id ?? employees[0]?.id, type: 'vacation', date_from: date ?? today, date_to: date ?? today, comment: '' });
+
+  const defaultVacationDate = summaryYear > currentYear
+    ? `${String(summaryYear).padStart(4, '0')}-07-01`
+    : summaryYear < currentYear
+      ? `${String(summaryYear).padStart(4, '0')}-01-15`
+      : today;
 
   return (
     <div className="page page-wide">
@@ -146,11 +170,21 @@ export function AbsencesPage() {
         </div>
       )}
 
-      <Summary year={year} absences={absences} onOpen={(a) => setForm({ id: a.id, employee_id: a.employee_id, type: a.type, date_from: a.date_from, date_to: a.date_to, comment: a.comment || '' })} onImpact={setImpactFor} />
+      <Summary
+        summaryYear={summaryYear}
+        currentYear={currentYear}
+        nextYear={nextYear}
+        absences={yearAbsences}
+        onYearChange={setSummaryYear}
+        onJumpCalendar={(y) => setStart(`${String(y).padStart(4, '0')}-01-01`)}
+        onAddVacation={(employeeId) => openNew(employeeId, defaultVacationDate)}
+        onOpen={(a) => setForm({ id: a.id, employee_id: a.employee_id, type: a.type, date_from: a.date_from, date_to: a.date_to, comment: a.comment || '' })}
+        onImpact={setImpactFor}
+      />
 
       {form && <AbsenceForm initial={form} onClose={() => setForm(null)} onSaved={afterSave} onImpact={(id) => { setForm(null); setImpactFor(id); }} />}
-      {importing && <AbsenceImport onClose={() => setImporting(false)} onDone={() => load()} onImpact={(id) => setImpactFor(id)} />}
-      {impactFor !== null && <ImpactModal absenceId={impactFor} onClose={() => { setImpactFor(null); load(); }} />}
+      {importing && <AbsenceImport onClose={() => setImporting(false)} onDone={() => reload()} onImpact={(id) => setImpactFor(id)} />}
+      {impactFor !== null && <ImpactModal absenceId={impactFor} onClose={() => { setImpactFor(null); reload(); }} />}
     </div>
   );
 }
@@ -166,14 +200,48 @@ export function DayoffChip({ employee }: { employee: Employee }) {
   );
 }
 
-function Summary({ year, absences, onOpen, onImpact }: { year: string; absences: Absence[]; onOpen: (a: Absence) => void; onImpact: (id: number) => void }) {
+type VacationFilter = 'all' | 'missing' | 'filled';
+
+function Summary({
+  summaryYear,
+  currentYear,
+  nextYear,
+  absences,
+  onYearChange,
+  onJumpCalendar,
+  onAddVacation,
+  onOpen,
+  onImpact,
+}: {
+  summaryYear: number;
+  currentYear: number;
+  nextYear: number;
+  absences: Absence[];
+  onYearChange: (year: number) => void;
+  onJumpCalendar: (year: number) => void;
+  onAddVacation: (employeeId: number) => void;
+  onOpen: (a: Absence) => void;
+  onImpact: (id: number) => void;
+}) {
   const { employees, reloadEmployees, toast } = useApp();
+  const [filter, setFilter] = useState<VacationFilter>('all');
   const today = toYmd(new Date().toISOString());
-  const inYear = (a: Absence) => {
-    const s = a.date_from < `${year}-01-01` ? `${year}-01-01` : a.date_from;
-    const f = a.date_to > `${year}-12-31` ? `${year}-12-31` : a.date_to;
-    return s <= f ? daysCount(s, f) : 0;
-  };
+
+  const completeness = useMemo(
+    () => vacationCompleteness(employees, absences, summaryYear),
+    [employees, absences, summaryYear],
+  );
+  const missingSet = useMemo(() => new Set(completeness.missingIds), [completeness.missingIds]);
+  const pct = completeness.totalEligible > 0
+    ? Math.round((completeness.filledCount / completeness.totalEligible) * 100)
+    : 0;
+
+  const visibleEmployees = useMemo(() => {
+    if (filter === 'missing') return employees.filter((e) => missingSet.has(e.id));
+    if (filter === 'filled') return employees.filter((e) => !e.is_buffer && completeness.byEmployee[e.id]?.hasVacation);
+    return employees;
+  }, [employees, filter, missingSet, completeness]);
+
   const adjust = async (e: Employee, delta: number) => {
     try {
       await api.post(`/employees/${e.id}/dayoffs`, { delta });
@@ -186,35 +254,147 @@ function Summary({ year, absences, onOpen, onImpact }: { year: string; absences:
 
   return (
     <div className="split abs-summary">
-      <div className="card table-wrap">
-        <table className="table">
-          <thead>
-            <tr><th>Сотрудник</th><th title="Выдано / использовано / остаток">Отгулы</th><th>Отпуск {year}</th><th>Больничные {year}</th><th>Статус</th></tr>
-          </thead>
-          <tbody>
-            {employees.map((e) => {
-              const mine = absences.filter((a) => a.employee_id === e.id);
-              const sum = (t: AbsenceType) => mine.filter((a) => a.type === t).reduce((n, a) => n + inYear(a), 0);
-              const d = e.dayoff || { granted: 0, used: 0, left: 0 };
-              return (
-                <tr key={e.id}>
-                  <td><span className="who"><Avatar name={e.name} icon={e.photo} size={22} /> {e.name}</span></td>
-                  <td>
-                    <span className="dayoff-cell">
-                      <button className="btn ghost xs" title="Списать день" onClick={() => adjust(e, -1)}>−</button>
-                      <b className={d.left < 0 ? 'danger-text' : ''}>{d.left}</b>
-                      <button className="btn ghost xs" title="Выдать день" onClick={() => adjust(e, 1)}>+</button>
-                      <span className="muted small">выдано {d.granted}, исп. {d.used}</span>
-                    </span>
+      <div className="card abs-summary-card">
+        <div className="abs-summary-head">
+          <div className="abs-summary-top">
+            <div className="abs-year-bar">
+              <div className="seg seg-sm abs-year-seg" role="group" aria-label="Год сводки">
+                <button type="button" onClick={() => onYearChange(summaryYear - 1)} title="Предыдущий год">‹</button>
+                {summaryYear < currentYear && (
+                  <button type="button" className="active" onClick={() => onYearChange(summaryYear)}>{summaryYear}</button>
+                )}
+                <button
+                  type="button"
+                  className={summaryYear === currentYear ? 'active' : ''}
+                  onClick={() => onYearChange(currentYear)}
+                >
+                  {currentYear}
+                </button>
+                <button
+                  type="button"
+                  className={`abs-next-year ${summaryYear === nextYear ? 'active' : ''}`}
+                  onClick={() => onYearChange(nextYear)}
+                  title={`Проверить отпуска на ${nextYear} год`}
+                >
+                  {nextYear}
+                </button>
+                {summaryYear > nextYear && (
+                  <button type="button" className="active" onClick={() => onYearChange(summaryYear)}>{summaryYear}</button>
+                )}
+                <button type="button" onClick={() => onYearChange(summaryYear + 1)} title="Следующий год">›</button>
+              </div>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => onJumpCalendar(summaryYear)}
+                title={`Перейти в календаре на январь ${summaryYear}`}
+              >
+                В календарь →
+              </button>
+            </div>
+            <div className="seg seg-sm" role="group" aria-label="Фильтр по отпускам">
+              <button type="button" className={filter === 'all' ? 'active' : ''} onClick={() => setFilter('all')}>
+                Все ({employees.length})
+              </button>
+              <button type="button" className={filter === 'missing' ? 'active' : ''} onClick={() => setFilter('missing')}>
+                Без отпуска ({completeness.missingIds.length})
+              </button>
+              <button type="button" className={filter === 'filled' ? 'active' : ''} onClick={() => setFilter('filled')}>
+                С отпуском ({completeness.filledCount})
+              </button>
+            </div>
+          </div>
+          <div className="abs-completeness">
+            <div className="abs-completeness-text small">
+              <span>
+                Отпуск на <b>{summaryYear}</b> внесён:{' '}
+                <b>{completeness.filledCount} из {completeness.totalEligible}</b>
+              </span>
+              <span className="muted"> · всего {completeness.totalVacationDays} дн.</span>
+            </div>
+            <div
+              className="abs-progress"
+              role="progressbar"
+              aria-valuenow={completeness.filledCount}
+              aria-valuemin={0}
+              aria-valuemax={completeness.totalEligible}
+              aria-label={`Заполненность отпусков на ${summaryYear} год`}
+            >
+              <div
+                className={`abs-progress-fill ${completeness.totalEligible > 0 && completeness.filledCount === completeness.totalEligible ? 'done' : ''}`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </div>
+        </div>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr><th>Сотрудник</th><th title="Выдано / использовано / остаток">Отгулы</th><th>Отпуск {summaryYear}</th><th>Больничные {summaryYear}</th><th>Статус</th></tr>
+            </thead>
+            <tbody>
+              {visibleEmployees.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="muted center">
+                    {filter === 'missing'
+                      ? `У всех сотрудников внесён отпуск на ${summaryYear}`
+                      : filter === 'filled'
+                        ? `На ${summaryYear} отпуска ещё не внесены`
+                        : 'Нет сотрудников'}
                   </td>
-                  <td className="nums">{sum('vacation')} дн.</td>
-                  <td className="nums">{sum('sick')} дн.</td>
-                  <td><AbsenceBadge employee={e} /></td>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
+              )}
+              {visibleEmployees.map((e) => {
+                const s = completeness.byEmployee[e.id] ?? { vacationDays: 0, vacationPeriods: 0, sickDays: 0, dayoffDays: 0, hasVacation: false };
+                const d = e.dayoff || { granted: 0, used: 0, left: 0 };
+                return (
+                  <tr key={e.id}>
+                    <td>
+                      <span className="who">
+                        <Avatar name={e.name} icon={e.photo} size={22} />
+                        <span>{e.name}</span>
+                        {!!e.is_buffer && <span className="chip warn buffer-chip">буфер</span>}
+                      </span>
+                    </td>
+                    <td>
+                      <span className="dayoff-cell">
+                        <button className="btn ghost xs" title="Списать день" onClick={() => adjust(e, -1)}>−</button>
+                        <b className={d.left < 0 ? 'danger-text' : ''}>{d.left}</b>
+                        <button className="btn ghost xs" title="Выдать день" onClick={() => adjust(e, 1)}>+</button>
+                        <span className="muted small">выдано {d.granted}, исп. {d.used}</span>
+                      </span>
+                    </td>
+                    <td className="nums">
+                      {s.vacationDays > 0 ? (
+                        <>
+                          <span>{s.vacationDays} дн.</span>{' '}
+                          <span className="muted small">({s.vacationPeriods} пер.)</span>
+                          {!!e.is_buffer && <span className="muted small"> · буфер</span>}
+                        </>
+                      ) : e.is_buffer ? (
+                        <span className="muted small">буфер</span>
+                      ) : (
+                        <span className="abs-vac-missing">
+                          <span className="chip warn">не внесён</span>
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            onClick={() => onAddVacation(e.id)}
+                            title={`Внести отпуск на ${summaryYear} год`}
+                          >
+                            + Отпуск
+                          </button>
+                        </span>
+                      )}
+                    </td>
+                    <td className="nums">{s.sickDays} дн.</td>
+                    <td><AbsenceBadge employee={e} /></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
       <div className="card">
         <h3 style={{ marginTop: 0 }}>Текущие и предстоящие</h3>
