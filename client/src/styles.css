@@ -723,32 +723,6 @@ button.load-task { display: block; overflow: hidden; text-overflow: ellipsis; }
 .loadbar-fill.danger { background: color-mix(in srgb, var(--danger) 50%, transparent); }
 .loadbar-text { position: relative; display: block; text-align: center; font-size: 11.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
 
-/* Распределение */
-.distribute { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); gap: 14px; align-items: start; }
-.distribute.busy { opacity: 0.6; pointer-events: none; }
-@media (max-width: 1000px) { .distribute { grid-template-columns: 1fr; } }
-.dist-source, .dist-targets { display: flex; flex-direction: column; gap: 8px; padding: 12px; max-height: calc(100vh - 170px); position: sticky; top: 64px; }
-.dist-head { display: flex; gap: 8px; flex-wrap: wrap; }
-.dist-head select { flex: 1 1 220px; min-width: 0; }
-.dist-head .search { flex: 1 1 180px; width: auto; }
-.dist-bulk { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.dist-list, .dist-target-list { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 2px; }
-.dist-task { --dep: transparent; display: flex; gap: 8px; align-items: flex-start; padding: 7px 10px; border: 1px solid var(--border); border-left: 4px solid var(--dep); border-radius: 7px; background: var(--surface); cursor: grab; touch-action: none; user-select: none; }
-.dist-task:hover { border-color: var(--accent); border-left-color: var(--dep); }
-.dist-task.checked { background: var(--accent-soft); }
-.dist-task.dragging { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2); cursor: grabbing; font-size: 13px; display: inline-flex; gap: 6px; max-width: 420px; }
-.dist-task input { margin-top: 3px; }
-.dist-task-main { flex: 1; min-width: 0; font-size: 13px; }
-.dist-task-main .link { text-align: left; }
-.dist-task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
-.dist-target { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
-.dist-target.over { outline: 2px dashed var(--accent); background: var(--accent-soft); }
-.dist-target.absent { opacity: 0.65; }
-.dist-target-main { flex: 1; min-width: 0; }
-.dist-target-main .absence-chip { margin-left: 4px; }
-.dist-target-sub { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 8px; margin-top: 3px; }
-.dist-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-
 /* ---------- Импорт отсутствий ---------- */
 .abs-import { width: min(1100px, 100%); display: flex; flex-direction: column; gap: 12px; }
 .abs-import h2 { margin: 0; }

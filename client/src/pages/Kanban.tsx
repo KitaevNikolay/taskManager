@@ -8,69 +8,12 @@ import { useApp } from '../App';
 import { Avatar, TaskCard } from '../components/TaskCard';
 import { AbsenceBadge } from '../components/AbsenceBadge';
 import { DepartmentAdd, DepartmentDot } from '../components/Departments';
-import { SearchSelect } from '../components/SearchSelect';
 import { applyPendingPatches, topKanbanEmployees, type PendingTaskPatch } from './kanbanHelpers';
 
 interface Column { id: string; title: string; color?: string; match: (t: Task) => boolean }
 
 const OTHER_COL = 'other';
 const SIDEBAR_LIMIT = 10;
-
-const hashParam = (k: string) => Number(new URLSearchParams(window.location.hash.split('?')[1] || '').get(k)) || null;
-
-export function KanbanPage() {
-  const { employees, meta } = useApp();
-  const [employeeId, setEmployeeId] = useState<number | null>(() => hashParam('employee'));
-  const [groupId, setGroupId] = useState<number | null>(() => hashParam('dep'));
-
-  const syncHash = (dep: number | null, emp: number | null) => {
-    const p = new URLSearchParams();
-    if (dep) p.set('dep', String(dep));
-    if (emp) p.set('employee', String(emp));
-    window.history.replaceState(null, '', `#/kanban${p.toString() ? '?' + p : ''}`);
-  };
-  const selectEmployee = (id: number | null) => { setEmployeeId(id); syncHash(groupId, id); };
-  const selectGroup = (g: number) => { setGroupId(g); syncHash(g, employeeId); };
-
-  useEffect(() => {
-    const h = () => { setEmployeeId(hashParam('employee')); setGroupId(hashParam('dep')); };
-    window.addEventListener('hashchange', h);
-    return () => window.removeEventListener('hashchange', h);
-  }, []);
-
-  const currentEmp = employees.find((e) => e.id === employeeId);
-  const dep = meta?.departments.find((d) => d.group_id === groupId) || meta?.departments[0];
-  return (
-    <div className="page page-wide">
-      <TaskBoard
-        employeeId={employeeId}
-        groupId={dep?.group_id ?? null}
-        onSelectGroup={selectGroup}
-        onSelectEmployee={selectEmployee}
-        title={currentEmp ? `Задачи: ${currentEmp.name}` : dep ? dep.title : 'Канбан'}
-        selector={
-          <SearchSelect
-            value={employeeId == null ? '' : String(employeeId)}
-            onChange={(v) => selectEmployee(v ? Number(v) : null)}
-            options={[
-              { value: '', label: 'Все задачи отдела' },
-              ...employees.map((e) => ({
-                value: String(e.id),
-                label: `${e.name}${e.is_buffer ? ' (буфер)' : ''}`,
-                sub: e.department || e.position || undefined,
-                keywords: `${e.name} ${e.department || ''} ${e.position || ''}`,
-              })),
-            ]}
-            clearValue=""
-            placeholder="Все задачи отдела"
-            searchPlaceholder="Поиск сотрудника…"
-            ariaLabel="Выбор сотрудника"
-          />
-        }
-      />
-    </div>
-  );
-}
 
 /** Вкладки отделов + добавление нового отдела */
 export function DepartmentTabs({ active, onSelect }: { active: number | null; onSelect: (groupId: number) => void }) {

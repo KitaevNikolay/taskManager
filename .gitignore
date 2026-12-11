@@ -7,3 +7,5 @@ data/
 backup/
 *.log
 .DS_Store
+graphify-out/
+
