@@ -380,9 +380,20 @@ export function NotesPage() {
             <button className={mode === 'cards' ? 'active' : ''} onClick={() => switchMode('cards')}>Карточки</button>
             <button className={mode === 'graph' ? 'active' : ''} onClick={() => switchMode('graph')}>Граф</button>
           </div>
-          <button className="btn" onClick={openCallpad} title="Открыть блокнот для заметок созвона и нарезки в задачи Б24">🎙 Созвон</button>
           <button className="btn" onClick={openDaily} title="Заметка на сегодня: кто отсутствует, сроки и план дня">Сегодня</button>
           <button className="btn" onClick={() => setVaultOpen(true)} title="Выгрузка заметок в Markdown для Obsidian">Obsidian</button>
+          <button
+            className="btn callpad-btn"
+            onClick={openCallpad}
+            title="Создать заметку для конспекта созвона с быстрой нарезкой в задачи Битрикс24"
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="9" y="2" width="6" height="11" rx="3" />
+              <path d="M5 10a7 7 0 0 0 14 0" />
+              <path d="M12 17v5M8 22h8" />
+            </svg>
+            Блокнот созвона
+          </button>
           <button className="btn primary" onClick={() => void startNew()}>+ Заметка</button>
         </div>
       </div>
@@ -872,7 +883,7 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
           </span>
           <button
             type="button"
-            className="btn sm"
+            className="btn sm slice-btn"
             disabled={!sliceSource}
             title={selectionText.trim() ? 'Нарезать выделенный текст в задачи Битрикс24' : 'Нарезать конспект в задачи Битрикс24'}
             onClick={() => void openSlicer()}

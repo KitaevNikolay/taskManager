@@ -1243,6 +1243,27 @@ button.load-task { display: block; overflow: hidden; text-overflow: ellipsis; }
 .notes-rem-chip { cursor: pointer; border: 1px solid transparent; }
 .notes-rem-chip.on { outline: 2px solid var(--accent); }
 
+.btn.callpad-btn {
+  background: color-mix(in srgb, var(--ok) 15%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+  color: var(--ok);
+  font-weight: 600;
+}
+.btn.callpad-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ok) 24%, var(--surface));
+  border-color: var(--ok);
+}
+.btn.slice-btn {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--accent);
+  font-weight: 600;
+}
+.btn.slice-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+  border-color: var(--accent);
+}
+
 .note-quick-add {
   display: flex;
   align-items: center;
