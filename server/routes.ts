@@ -61,6 +61,29 @@ api.put('/me/theme', (req, res) => {
 });
 
 // ---------- Сотрудники ----------
+const leadDepartmentsOf = (userId: number, empId: number) =>
+  q.all<{ id: number; group_id: number; title: string; color: string }>(
+    'SELECT id, group_id, title, color FROM departments WHERE user_id = ? AND lead_id = ? ORDER BY sort_order, id',
+    userId, empId,
+  );
+
+function syncEmployeeLeads(userId: number, empId: number, rawIds: unknown[]) {
+  const depIds = [...new Set(rawIds.map(Number))];
+  for (const depId of depIds) {
+    if (!Number.isInteger(depId) || depId <= 0) throw new HttpError(400, 'Некорректный ID отдела');
+    if (!q.get('SELECT 1 FROM departments WHERE id = ? AND user_id = ?', depId, userId)) {
+      throw new HttpError(400, 'Отдел не найден в вашем списке');
+    }
+  }
+  if (depIds.length) {
+    const ph = depIds.map(() => '?').join(',');
+    q.run(`UPDATE departments SET lead_id = NULL WHERE user_id = ? AND lead_id = ? AND id NOT IN (${ph})`, userId, empId, ...depIds);
+    q.run(`UPDATE departments SET lead_id = ? WHERE user_id = ? AND id IN (${ph})`, empId, userId, ...depIds);
+  } else {
+    q.run('UPDATE departments SET lead_id = NULL WHERE user_id = ? AND lead_id = ?', userId, empId);
+  }
+}
+
 api.get('/employees', (req, res) => {
   const now = new Date().toISOString();
   const u = uid(req);
@@ -74,7 +97,7 @@ api.get('/employees', (req, res) => {
             WHERE l.kind = 'employee' AND l.target_id = e.id AND nt.user_id = e.user_id) AS notes_count
        FROM employees e WHERE e.user_id = ? ORDER BY e.sort_order, e.name`,
       now, u,
-    ).map((e) => ({ ...e, dayoff: dayoffStats(u, e.id), ...absenceInfo(u, e.id) })),
+    ).map((e) => ({ ...e, lead_departments: leadDepartmentsOf(u, e.id), dayoff: dayoffStats(u, e.id), ...absenceInfo(u, e.id) })),
   );
 });
 
@@ -84,10 +107,14 @@ api.post('/employees', async (req, res) => {
   const id = int(b.id, 'ID сотрудника');
   if (!String(b.name || '').trim()) throw new HttpError(400, 'Укажите ФИО');
   if (q.get('SELECT id FROM employees WHERE user_id = ? AND id = ?', u, id)) throw new HttpError(409, 'Сотрудник с таким ID уже добавлен');
-  const last = q.get<{ m: number }>('SELECT COALESCE(MAX(sort_order), 0) AS m FROM employees WHERE user_id = ?', u)!.m;
-  q.run('INSERT INTO employees(user_id, id, name, department, email, position, photo, is_buffer, sort_order, dayoff_granted) VALUES(?,?,?,?,?,?,?,?,?,?)',
-    u, id, b.name.trim(), b.department, b.email, b.position, b.photo, !!b.is_buffer, last + 1, Number(b.dayoff_granted) || 0);
-  res.json(q.get('SELECT * FROM employees WHERE user_id = ? AND id = ?', u, id));
+  q.tx(() => {
+    const last = q.get<{ m: number }>('SELECT COALESCE(MAX(sort_order), 0) AS m FROM employees WHERE user_id = ?', u)!.m;
+    q.run('INSERT INTO employees(user_id, id, name, department, email, position, photo, is_buffer, sort_order, dayoff_granted) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      u, id, b.name.trim(), b.department, b.email, b.position, b.photo, !!b.is_buffer, last + 1, Number(b.dayoff_granted) || 0);
+    if (Array.isArray(b.lead_department_ids)) syncEmployeeLeads(u, id, b.lead_department_ids);
+  });
+  const emp = q.get('SELECT * FROM employees WHERE user_id = ? AND id = ?', u, id);
+  res.json({ ...emp, lead_departments: leadDepartmentsOf(u, id) });
   void runSync({ full: true }); // подтянуть задачи нового сотрудника
 });
 
@@ -97,9 +124,13 @@ api.put('/employees/:id', (req, res) => {
   assertEmployee(u, id);
   const b = req.body || {};
   if (!String(b.name || '').trim()) throw new HttpError(400, 'Укажите ФИО');
-  q.run('UPDATE employees SET name=?, department=?, email=?, position=?, photo=COALESCE(?, photo), is_buffer=?, dayoff_granted=COALESCE(?, dayoff_granted) WHERE user_id=? AND id=?',
-    b.name.trim(), b.department, b.email, b.position, b.photo, !!b.is_buffer, b.dayoff_granted === undefined || b.dayoff_granted === '' ? null : Number(b.dayoff_granted) || 0, u, id);
-  res.json(q.get('SELECT * FROM employees WHERE user_id = ? AND id = ?', u, id));
+  q.tx(() => {
+    q.run('UPDATE employees SET name=?, department=?, email=?, position=?, photo=COALESCE(?, photo), is_buffer=? WHERE user_id=? AND id=?',
+      b.name.trim(), b.department, b.email, b.position, b.photo, !!b.is_buffer, u, id);
+    if (Array.isArray(b.lead_department_ids)) syncEmployeeLeads(u, id, b.lead_department_ids);
+  });
+  const emp = q.get('SELECT * FROM employees WHERE user_id = ? AND id = ?', u, id);
+  res.json({ ...emp, lead_departments: leadDepartmentsOf(u, id) });
 });
 
 /** Выдать/списать дни отгула (delta может быть отрицательной) */
@@ -123,6 +154,8 @@ api.delete('/employees/:id', (req, res) => {
   const id = int(req.params.id);
   const u = uid(req);
   q.tx(() => {
+    q.run('UPDATE departments SET lead_id = NULL WHERE user_id = ? AND lead_id = ?', u, id);
+    q.run('DELETE FROM dayoff_grants WHERE user_id = ? AND employee_id = ?', u, id);
     q.run('DELETE FROM employees WHERE user_id = ? AND id = ?', u, id);
     q.run('DELETE FROM queue WHERE user_id = ? AND employee_id = ?', u, id);
     q.run('DELETE FROM absence_shifts WHERE absence_id IN (SELECT id FROM absences WHERE user_id = ? AND employee_id = ?)', u, id);
@@ -395,20 +428,24 @@ api.delete('/tasks/:id/deps/:pred', async (req, res) => {
 });
 
 // ---------- Очереди ----------
-/** Фильтр по проекту (группе Б24) из query: ?project=<group_id>. Пусто — все проекты. */
+/** Фильтр по проекту (группе Б24) из query: ?project=<group_id>, 0/none — без проекта. Пусто — все проекты. */
 function projectParam(req: Request): number | undefined {
   const v = req.query.project;
   if (v === undefined || v === '') return undefined;
+  if (v === '0' || v === 'none') return 0;
+  if (typeof v !== 'string' || !v.trim()) throw new HttpError(400, 'Некорректный ID проекта');
   const n = Number(v);
   if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, 'Некорректный ID проекта');
   return n;
 }
 
-/** `groupId` — только задачи этого проекта: очередь показывает «срез» по отделу */
+/** `groupId` — только задачи этого проекта (0 — «Без проекта»): очередь показывает «срез» по отделу */
 function queueFor(userId: number, empId: number, groupId?: number) {
-  const rows = groupId
-    ? selectTasks(userId, 't.responsible_id = ? AND t.status NOT IN (5,7) AND t.group_id = ?', empId, groupId)
-    : selectTasks(userId, 't.responsible_id = ? AND t.status NOT IN (5,7)', empId);
+  const rows = groupId === 0
+    ? selectTasks(userId, 't.responsible_id = ? AND t.status NOT IN (5,7) AND COALESCE(t.group_id, 0) = 0', empId)
+    : groupId !== undefined && groupId > 0
+      ? selectTasks(userId, 't.responsible_id = ? AND t.status NOT IN (5,7) AND t.group_id = ?', empId, groupId)
+      : selectTasks(userId, 't.responsible_id = ? AND t.status NOT IN (5,7)', empId);
   // Сначала по позиции в очереди; новые задачи — в конец: в работе, затем по дедлайну, на паузе/отложенные — последними
   const roles = stageRoles();
   const rank = (t: any) => {
@@ -429,14 +466,27 @@ api.get('/queues', (req, res) => {
   const groupId = projectParam(req);
   const emps = q.all<any>('SELECT * FROM employees WHERE user_id = ? ORDER BY sort_order, name', u);
   // Сотрудники остаются все: при фильтре по проекту видно, у кого в этом проекте пусто — туда и раздавать
-  res.json(emps.map((e) => ({ employee: { ...e, ...absenceInfo(u, e.id) }, tasks: queueFor(u, e.id, groupId) })));
+  res.json(emps.map((e) => ({
+    employee: { ...e, lead_departments: leadDepartmentsOf(u, e.id), ...absenceInfo(u, e.id) },
+    tasks: queueFor(u, e.id, groupId),
+  })));
 });
 
 api.put('/queues/:empId', (req, res) => {
   const empId = int(req.params.empId);
   const u = uid(req);
   assertEmployee(u, empId);
-  const ids: number[] = (req.body?.taskIds || []).map(Number);
+  const groupId = projectParam(req);
+  const seen = new Set<number>();
+  const ids: number[] = [];
+  for (const raw of Array.isArray(req.body?.taskIds) ? req.body.taskIds : []) {
+    const tid = Number(raw);
+    if (!Number.isInteger(tid) || tid <= 0) throw new HttpError(400, 'Некорректный ID задачи');
+    if (!seen.has(tid)) {
+      seen.add(tid);
+      ids.push(tid);
+    }
+  }
   q.tx(() => {
     // При фильтре по проекту приходит только видимая часть очереди. Задачи других проектов
     // встают на свои прежние места, иначе фильтр перемешивал бы скрытый порядок.
@@ -454,7 +504,7 @@ api.put('/queues/:empId', (req, res) => {
     q.run('DELETE FROM queue WHERE user_id = ? AND employee_id = ?', u, empId);
     order.forEach((tid, i) => q.run('INSERT INTO queue(user_id, employee_id, task_id, position) VALUES(?,?,?,?)', u, empId, tid, i));
   });
-  res.json(queueFor(u, empId, projectParam(req)));
+  res.json(queueFor(u, empId, groupId));
 });
 
 // --- Построение цепочки (Гант) по очереди: рабочие дни, без выходных и отсутствий сотрудника ---
@@ -462,12 +512,13 @@ api.post('/queues/:empId/plan', async (req, res) => {
   const empId = int(req.params.empId);
   const u = uid(req);
   assertEmployee(u, empId);
+  const groupId = projectParam(req);
   const s = getSettings(u);
   const startStr = String(req.body?.startDate || todayYmd());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startStr)) throw new HttpError(400, 'Некорректная дата начала');
   const include: number[] | undefined = req.body?.taskIds?.map(Number);
   const roles = stageRoles();
-  let tasks = queueFor(u, empId).filter((t) => t.status !== 6 && t.status !== 4 && !taskState(t, roles).paused);
+  let tasks = queueFor(u, empId, groupId).filter((t) => t.status !== 6 && t.status !== 4 && !taskState(t, roles).paused);
   if (include) tasks = tasks.filter((t) => include.includes(t.id));
 
   const skip = absentDays(u, empId);

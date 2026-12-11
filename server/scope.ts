@@ -8,7 +8,16 @@ export class ScopeError extends Error {
   }
 }
 
-export interface Department { id: number; user_id: number; group_id: number; title: string; color: string; sort_order: number }
+export interface Department {
+  id: number;
+  user_id: number;
+  group_id: number;
+  title: string;
+  color: string;
+  sort_order: number;
+  lead_id?: number | null;
+  lead_name?: string | null;
+}
 
 export const userGroups = (userId: number) =>
   q.all<{ group_id: number }>('SELECT group_id FROM departments WHERE user_id = ? ORDER BY sort_order, id', userId).map((r) => r.group_id);
@@ -17,7 +26,14 @@ export const userEmpIds = (userId: number) =>
   q.all<{ id: number }>('SELECT id FROM employees WHERE user_id = ?', userId).map((r) => r.id);
 
 export const userDepartments = (userId: number) =>
-  q.all<Department>('SELECT * FROM departments WHERE user_id = ? ORDER BY sort_order, id', userId);
+  q.all<Department>(
+    `SELECT d.*, e.name AS lead_name
+     FROM departments d
+     LEFT JOIN employees e ON e.user_id = d.user_id AND e.id = d.lead_id
+     WHERE d.user_id = ?
+     ORDER BY d.sort_order, d.id`,
+    userId,
+  );
 
 /** Все пользователи приложения (для рассылки алертов и правил) */
 export const allUserIds = () => q.all<{ id: number }>('SELECT id FROM users ORDER BY id').map((r) => r.id);
