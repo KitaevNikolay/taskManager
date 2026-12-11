@@ -357,10 +357,13 @@ test('GET /queues supports ?project=<groupId> and ?project=0 (no project)', asyn
   // Specific project
   const q701 = await apiReq<any[]>('GET', '/queues?project=701', undefined, 1);
   assert.equal(q701.status, 200);
+  const entry701 = q701.data.find((x) => x.employee.id === 120);
+  assert.ok(entry701);
   assert.deepEqual(
-    q701.data.find((x) => x.employee.id === 120)?.tasks.map((t: any) => t.id),
+    entry701.tasks.map((t: any) => t.id),
     [1001],
   );
+  assert.equal(entry701.employee.open_count, 4, 'GET /queues?project=<groupId> returns total open_count across all projects');
 
   // No project: ?project=0
   const qZero = await apiReq<any[]>('GET', '/queues?project=0', undefined, 1);
@@ -446,4 +449,72 @@ test('PUT /queues/:empId preserves hidden tasks order when reordering filtered p
     planZero.data.plan.map((p: any) => p.taskId),
     [2004, 2002, 2007],
   );
+});
+
+test('PUT /queues/:empId unfiltered replaces stale rows and places new task at chosen index', async () => {
+  const { q } = dbMod;
+  q.run('INSERT OR IGNORE INTO employees(user_id, id, name, sort_order) VALUES(1, 131, ?, 31)', 'Тестер Без Фильтра');
+
+  const now = new Date().toISOString();
+  const addTask = (id: number, status = 2, responsibleId = 131, groupId: number | null = 810) =>
+    q.run('INSERT INTO tasks(id, title, status, group_id, responsible_id, synced_at) VALUES(?,?,?,?,?,?)', id, `U${id}`, status, groupId, responsibleId, now);
+
+  addTask(3001, 5, 131); // stale closed
+  addTask(3002, 2, 130); // stale reassigned to another employee
+  addTask(3003, 2, 131); // open task A
+  addTask(3004, 2, 131); // open task B
+  addTask(3005, 2, 131); // brand-new open task C (not in queue yet)
+
+  [3001, 3003, 3002, 3004].forEach((tid, pos) => {
+    q.run('INSERT INTO queue(user_id, employee_id, task_id, position) VALUES(1, 131, ?, ?)', tid, pos);
+  });
+
+  // Drag brand-new task 3005 to index 0 ahead of [3003, 3004]
+  const res = await apiReq<any[]>('PUT', '/queues/131', { taskIds: [3005, 3003, 3004] }, 1);
+  assert.equal(res.status, 200);
+  assert.deepEqual(
+    res.data.map((t) => t.id),
+    [3005, 3003, 3004],
+  );
+
+  // Stale closed/reassigned rows must be cleaned from queue, and 3005 stays at position 0
+  const saved = q
+    .all<{ task_id: number }>('SELECT task_id FROM queue WHERE user_id = 1 AND employee_id = 131 ORDER BY position')
+    .map((r) => r.task_id);
+  assert.deepEqual(saved, [3005, 3003, 3004]);
+});
+
+test('PUT /queues/:empId?project=<groupId> places new task at index 0 while preserving hidden tasks', async () => {
+  const { q } = dbMod;
+  q.run('INSERT OR IGNORE INTO employees(user_id, id, name, sort_order) VALUES(1, 132, ?, 32)', 'Тестер С Фильтром');
+
+  const now = new Date().toISOString();
+  const addTask = (id: number, groupId: number | null, status = 2, responsibleId = 132) =>
+    q.run('INSERT INTO tasks(id, title, status, group_id, responsible_id, synced_at) VALUES(?,?,?,?,?,?)', id, `F${id}`, status, groupId, responsibleId, now);
+
+  addTask(4001, 820, 2, 132); // hidden project H1
+  addTask(4002, 821, 2, 132); // visible project A
+  addTask(4003, 820, 2, 132); // hidden project H2
+  addTask(4004, 821, 2, 132); // visible project B
+  addTask(4005, 821, 5, 132); // stale closed in visible project
+  addTask(4006, 821, 2, 130); // stale reassigned
+  addTask(4007, 821, 2, 132); // brand-new open task C (not in queue yet)
+
+  [4005, 4001, 4002, 4006, 4003, 4004].forEach((tid, pos) => {
+    q.run('INSERT INTO queue(user_id, employee_id, task_id, position) VALUES(1, 132, ?, ?)', tid, pos);
+  });
+
+  // Drag brand-new task 4007 to index 0 of project 821
+  const res = await apiReq<any[]>('PUT', '/queues/132?project=821', { taskIds: [4007, 4002, 4004] }, 1);
+  assert.equal(res.status, 200);
+  assert.deepEqual(
+    res.data.map((t) => t.id),
+    [4007, 4002, 4004],
+  );
+
+  // Hidden tasks [4001, 4003] keep their exact order, 4007 stays ahead of [4002, 4004], and stale rows are cleaned
+  const saved = q
+    .all<{ task_id: number }>('SELECT task_id FROM queue WHERE user_id = 1 AND employee_id = 132 ORDER BY position')
+    .map((r) => r.task_id);
+  assert.deepEqual(saved, [4001, 4007, 4002, 4003, 4004]);
 });

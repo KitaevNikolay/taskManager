@@ -479,7 +479,12 @@ function queueFor(userId: number, empId: number, groupId?: number) {
 api.get('/queues', (req, res) => {
   const u = uid(req);
   const groupId = projectParam(req);
-  const emps = q.all<any>('SELECT * FROM employees WHERE user_id = ? ORDER BY sort_order, name', u);
+  const emps = q.all<any>(
+    `SELECT e.*,
+       (SELECT COUNT(*) FROM tasks t WHERE t.responsible_id = e.id AND t.status NOT IN (5,7)) AS open_count
+     FROM employees e WHERE e.user_id = ? ORDER BY e.sort_order, e.name`,
+    u,
+  );
   // Сотрудники остаются все: при фильтре по проекту видно, у кого в этом проекте пусто — туда и раздавать
   res.json(emps.map((e) => ({
     employee: { ...e, lead_departments: leadDepartmentsOf(u, e.id), ...absenceInfo(u, e.id) },
@@ -503,18 +508,46 @@ api.put('/queues/:empId', (req, res) => {
     }
   }
   q.tx(() => {
-    // При фильтре по проекту приходит только видимая часть очереди. Задачи других проектов
-    // встают на свои прежние места, иначе фильтр перемешивал бы скрытый порядок.
-    const current = q
-      .all<{ task_id: number }>('SELECT task_id FROM queue WHERE user_id = ? AND employee_id = ? ORDER BY position', u, empId)
-      .map((r) => r.task_id);
-    const partial = current.some((id) => !ids.includes(id));
-    let order = ids;
-    if (partial) {
-      const visible = ids.filter((id) => current.includes(id));
-      let vi = 0;
-      order = current.map((id) => (ids.includes(id) ? visible[vi++] : id));
-      order.push(...ids.filter((id) => !current.includes(id))); // новые для этой очереди — в конец
+    let order: number[];
+    if (groupId === undefined) {
+      order = ids;
+    } else {
+      // При фильтре по проекту приходит только видимая часть очереди. Задачи других проектов
+      // остаются на своих прежних местах, а новые для очереди задачи встают точно по своим
+      // позициям из ids (перед ближайшим известным элементом или в конец).
+      // Закрытые/переназначенные задачи исключаем, чтобы устаревшие строки не сбивали слоты.
+      const current = q
+        .all<{ task_id: number }>(
+          `SELECT qu.task_id
+           FROM queue qu
+           JOIN tasks t ON t.id = qu.task_id
+           WHERE qu.user_id = ? AND qu.employee_id = ? AND t.responsible_id = ? AND t.status NOT IN (5,7)
+           ORDER BY qu.position`,
+          u, empId, empId,
+        )
+        .map((r) => r.task_id);
+      const inCurrent = new Set(current);
+      const visibleSet = new Set(ids);
+      const buckets: number[][] = [];
+      let pending: number[] = [];
+      for (const id of ids) {
+        pending.push(id);
+        if (inCurrent.has(id)) {
+          buckets.push(pending);
+          pending = [];
+        }
+      }
+      if (buckets.length === 0) {
+        order = [...current, ...ids];
+      } else {
+        order = [];
+        let bi = 0;
+        for (const id of current) {
+          if (visibleSet.has(id)) order.push(...buckets[bi++]);
+          else order.push(id);
+        }
+        order.push(...pending);
+      }
     }
     q.run('DELETE FROM queue WHERE user_id = ? AND employee_id = ?', u, empId);
     order.forEach((tid, i) => q.run('INSERT INTO queue(user_id, employee_id, task_id, position) VALUES(?,?,?,?)', u, empId, tid, i));

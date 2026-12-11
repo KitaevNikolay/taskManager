@@ -279,6 +279,7 @@ export function LoadView({
                       q={q}
                       s={s}
                       norm={norm}
+                      totalOpen={project !== null ? (q.employee.open_count ?? s.open) : undefined}
                       open={expanded.has(key)}
                       onToggle={() => setExpanded(toggle(expanded, key))}
                       onOpenEmp={() => onOpen(q.employee.id)}
@@ -559,6 +560,7 @@ export function DistributeView({ queues, norm, reload, project }: { queues: Queu
                 q={q}
                 s={s}
                 norm={norm}
+                totalOpen={project !== null && project !== undefined ? (q.employee.open_count ?? s.open) : undefined}
                 isLead={leadId !== null && q.employee.id === leadId}
                 selectedCount={selected.size}
                 onAssign={() => assign([...selected], q.employee)}
@@ -601,7 +603,7 @@ function DistTask({ task: t, meta, checked, onCheck, onOpen }: { task: Task; met
   );
 }
 
-function DistTarget({ q, s, norm, isLead, selectedCount, onAssign }: { q: Queue; s: QueueStats; norm: number; isLead?: boolean; selectedCount: number; onAssign: () => void }) {
+function DistTarget({ q, s, norm, totalOpen, isLead, selectedCount, onAssign }: { q: Queue; s: QueueStats; norm: number; totalOpen?: number; isLead?: boolean; selectedCount: number; onAssign: () => void }) {
   const { setNodeRef, isOver } = useDroppable({ id: `emp:${q.employee.id}` });
   const e = q.employee;
   return (
@@ -615,7 +617,7 @@ function DistTarget({ q, s, norm, isLead, selectedCount, onAssign }: { q: Queue;
           <AbsenceBadge employee={e} compact />
         </div>
         <div className="dist-target-sub">
-          <LoadBar stats={s} norm={norm} />
+          <LoadBar stats={s} norm={norm} totalOpen={totalOpen} />
           <span className="muted small">{s.working.length} в раб.{s.overdue ? ` · ${s.overdue} просроч.` : ''}</span>
         </div>
       </div>
