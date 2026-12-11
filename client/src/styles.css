@@ -433,8 +433,42 @@ input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color:
 .abs-progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.2s ease; }
 .abs-progress-fill.done { background: var(--ok); }
 .abs-vac-missing { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.dayoff-cell { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.dayoff-cell b { min-width: 22px; text-align: center; font-variant-numeric: tabular-nums; }
+.dayoff-chips { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.dayoff-cell-stack { display: flex; flex-direction: column; gap: 2px; }
+.dayoff-cell { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; white-space: nowrap; }
+.dayoff-balance { display: inline-flex; align-items: baseline; gap: 4px; font-variant-numeric: tabular-nums; }
+.dayoff-modal { width: min(460px, 100%); }
+.dayoff-chips-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dayoff-chip-btn { font: inherit; font-size: 12.5px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; }
+.dayoff-chip-btn:hover:not(:disabled) { border-color: var(--accent); }
+.dayoff-chip-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.dayoff-chip-btn:disabled { opacity: 0.5; cursor: default; }
+.dayoff-grant-summary { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); font-size: 13px; }
+
+.dayoff-ledger { margin-top: 16px; padding: 0; overflow: hidden; }
+.dayoff-ledger-head { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.dayoff-ledger-head h2 { margin: 0; font-size: 16px; }
+.dayoff-ledger-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dayoff-ledger-controls select { max-width: 240px; }
+.dayoff-ledger-list { display: flex; flex-direction: column; }
+.dayoff-grant { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.dayoff-grant:last-child { border-bottom: 0; }
+.dayoff-grant.closed { background: color-mix(in srgb, var(--surface-2) 45%, var(--surface)); }
+.dayoff-grant-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dayoff-grant-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.dayoff-grant-who { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dayoff-grant-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; font-variant-numeric: tabular-nums; }
+.dayoff-grant-comment { font-size: 13px; overflow-wrap: anywhere; }
+.dayoff-grant-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: none; }
+.dayoff-workoffs { display: flex; flex-direction: column; gap: 4px; margin-left: 32px; padding: 8px 10px; border-left: 2px solid var(--border); background: var(--surface-2); border-radius: 0 6px 6px 0; }
+.dayoff-workoff { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; font-variant-numeric: tabular-nums; }
+.dayoff-workoff-comment { color: var(--muted); flex: 1; min-width: 120px; overflow-wrap: anywhere; }
+.dayoff-workoff-del { margin-left: auto; line-height: 1.2; }
+.dayoff-ledger-empty { padding: 20px 14px; text-align: center; }
+@media (max-width: 700px) {
+  .dayoff-workoffs { margin-left: 12px; }
+  .dayoff-ledger-controls select { max-width: 100%; }
+}
 .abs-item { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .abs-item:last-child { border-bottom: 0; }
 .abs-item-main { flex: 1; min-width: 0; cursor: pointer; }

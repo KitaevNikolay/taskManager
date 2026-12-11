@@ -4,6 +4,7 @@ import { useApp } from '../App';
 import { Avatar } from '../components/TaskCard';
 import { AbsenceBadge } from '../components/AbsenceBadge';
 import { DepartmentDot } from '../components/Departments';
+import { GrantDayoffModal, fmtDays } from '../components/DayoffLedger';
 
 const EMPTY = { id: '', name: '', department: '', email: '', position: '', photo: '', is_buffer: false, lead_department_ids: [] as number[] };
 type Form = typeof EMPTY;
@@ -14,6 +15,7 @@ export function EmployeesPage() {
   const [editing, setEditing] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState('');
+  const [grantEmpId, setGrantEmpId] = useState<number | null>(null);
 
   const set = (k: Exclude<keyof Form, 'is_buffer' | 'lead_department_ids'>) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
 
@@ -82,15 +84,6 @@ export function EmployeesPage() {
     });
   };
 
-  const adjustDayoff = async (e: Employee, delta: number) => {
-    try {
-      await api.post(`/employees/${e.id}/dayoffs`, { delta });
-      reloadEmployees();
-    } catch (err: any) {
-      toast(err.message, 'error');
-    }
-  };
-
   const remove = async (e: Employee) => {
     if (!window.confirm(`Удалить ${e.name} из списка? Задачи в Битрикс24 не изменятся.`)) return;
     await api.del(`/employees/${e.id}`);
@@ -133,7 +126,7 @@ export function EmployeesPage() {
                 <div className="dayoff-summary">
                   {d ? (
                     <small className={d.left < 0 ? 'danger-text' : 'muted'}>
-                      Доступно {d.left} · выдано {d.granted}, исп. {d.used}{d.to_work ? ` · к отработке ${d.to_work}` : ''}
+                      Доступно {fmtDays(d.left)} · выдано {fmtDays(d.granted)}, исп. {fmtDays(d.used)}{d.to_work ? ` · к отработке ${fmtDays(d.to_work)}` : ''}
                     </small>
                   ) : (
                     <small className="muted">Нет данных по отгулам</small>
@@ -189,7 +182,7 @@ export function EmployeesPage() {
             <thead>
               <tr>
                 <th>Сотрудник</th><th>ID</th><th>Отдел</th><th>Должность</th><th>Почта</th>
-                <th title="Открытые / в работе / просрочено">Задачи</th><th title="Остаток отгулов (выдано − использовано)">Отгулы</th><th />
+                <th title="Открытые / в работе / просрочено">Задачи</th><th title="Доступно (выдано − использовано) и к отработке">Отгулы</th><th />
               </tr>
             </thead>
             <tbody>
@@ -222,11 +215,33 @@ export function EmployeesPage() {
                     </span>
                   </td>
                   <td>
-                    <span className="dayoff-cell">
-                      <button className="btn ghost xs" title="Списать день" onClick={() => adjustDayoff(e, -1)}>−</button>
-                      <b className={(e.dayoff?.left ?? 0) < 0 ? 'danger-text' : ''} title={`Выдано ${e.dayoff?.granted ?? 0}, использовано ${e.dayoff?.used ?? 0}`}>{e.dayoff?.left ?? 0}</b>
-                      <button className="btn ghost xs" title="Выдать день" onClick={() => adjustDayoff(e, 1)}>+</button>
-                    </span>
+                    {(() => {
+                      const d = e.dayoff || { granted: 0, used: 0, left: 0, to_work: 0, open_grants: 0, legacy_granted: 0 };
+                      return (
+                        <span className="dayoff-cell">
+                          <span
+                            className="dayoff-balance"
+                            title={`Выдано ${fmtDays(d.granted)}, использовано ${fmtDays(d.used)}, доступно ${fmtDays(d.left)}${d.to_work > 0 ? `, к отработке ${fmtDays(d.to_work)}` : ''}`}
+                          >
+                            <span className="muted small">дост.</span>{' '}
+                            <b className={d.left < 0 ? 'danger-text' : ''}>{fmtDays(d.left)}</b>
+                          </span>
+                          {d.to_work > 0 && (
+                            <span className="chip warn" title={`Нужно отработать: ${fmtDays(d.to_work)} дн.`}>
+                              отработать {fmtDays(d.to_work)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            onClick={() => setGrantEmpId(e.id)}
+                            title="Выдать отгул"
+                          >
+                            + Выдать
+                          </button>
+                        </span>
+                      );
+                    })()}
                   </td>
                   <td className="actions">
                     <a className="btn ghost sm" href={`#/queues?employee=${e.id}`}>Задачи</a>
@@ -240,6 +255,19 @@ export function EmployeesPage() {
           </table>
         </div>
       </div>
+
+      {grantEmpId !== null && (
+        <GrantDayoffModal
+          employees={employees}
+          initialEmployeeId={grantEmpId}
+          onClose={() => setGrantEmpId(null)}
+          onSaved={() => {
+            setGrantEmpId(null);
+            reloadEmployees();
+          }}
+          onToast={toast}
+        />
+      )}
     </div>
   );
 }

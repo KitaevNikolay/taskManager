@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ABSENCE_TYPES, addDays, api, fmtDateTime, fmtYmd, isWeekend, toYmd, daysCount,
-  type Absence, type AbsenceType, type Employee,
+  type Absence, type AbsenceType, type DayoffGrant, type Employee,
 } from '../api';
 import { useApp } from '../App';
 import { Avatar } from '../components/TaskCard';
 import { AbsenceBadge } from '../components/AbsenceBadge';
 import { AbsenceImport, TemplateButtons } from '../components/AbsenceImport';
+import { DayoffLedger, GrantDayoffModal, fmtDays } from '../components/DayoffLedger';
 import { vacationCompleteness } from './absenceSummary';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const VIEW_MONTHS = 2;
 const DAY_W = 26;
-const NAME_W = 240;
+const NAME_W = 280;
 
 /** Закрытие модалки по Escape */
 function useEscape(onClose: () => void) {
@@ -33,7 +34,7 @@ const shiftMonth = (ymd: string, n: number) => {
 type FormState = { id?: number; employee_id: number; type: AbsenceType; date_from: string; date_to: string; comment: string };
 
 export function AbsencesPage() {
-  const { employees, reloadEmployees, toast, version } = useApp();
+  const { employees, meta, reloadEmployees, toast, version } = useApp();
   const today = toYmd(new Date().toISOString());
   const currentYear = Number(today.slice(0, 4));
   const nextYear = currentYear + 1;
@@ -41,13 +42,19 @@ export function AbsencesPage() {
   const [summaryYear, setSummaryYear] = useState(currentYear);
   const [absences, setAbsences] = useState<Absence[]>([]);
   const [yearAbsences, setYearAbsences] = useState<Absence[]>([]);
+  const [grants, setGrants] = useState<DayoffGrant[]>([]);
   const [reloadKey, setReloadKey] = useState(0);
   const [form, setForm] = useState<FormState | null>(null);
+  const [grantFor, setGrantFor] = useState<{ empId?: number } | null>(null);
   const [impactFor, setImpactFor] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
 
   const end = addDays(shiftMonth(start, VIEW_MONTHS), -1);
   const reload = () => setReloadKey((k) => k + 1);
+  const refreshAll = () => {
+    reload();
+    reloadEmployees();
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -65,6 +72,14 @@ export function AbsencesPage() {
       .catch((e) => { if (!cancelled) toast(e.message, 'error'); });
     return () => { cancelled = true; };
   }, [summaryYear, version, reloadKey]); // eslint-disable-line
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get<DayoffGrant[]>('/dayoff-grants')
+      .then((d) => { if (!cancelled) setGrants(d); })
+      .catch((e) => { if (!cancelled) toast(e.message, 'error'); });
+    return () => { cancelled = true; };
+  }, [version, reloadKey]); // eslint-disable-line
 
   const days = useMemo(() => {
     const out: string[] = [];
@@ -103,6 +118,7 @@ export function AbsencesPage() {
           </span>
           <TemplateButtons />
           <button className="btn" disabled={!employees.length} onClick={() => setImporting(true)} title="Загрузить график отпусков из XLSX, CSV или JSON">Импорт из файла</button>
+          <button className="btn" disabled={!employees.length} onClick={() => setGrantFor({})}>+ Выдать отгул</button>
           <button className="btn primary" disabled={!employees.length} onClick={() => openNew()}>+ Добавить отсутствие</button>
         </div>
       </div>
@@ -178,10 +194,32 @@ export function AbsencesPage() {
         onYearChange={setSummaryYear}
         onJumpCalendar={(y) => setStart(`${String(y).padStart(4, '0')}-01-01`)}
         onAddVacation={(employeeId) => openNew(employeeId, defaultVacationDate)}
+        onGrantDayoff={(employeeId) => setGrantFor({ empId: employeeId })}
         onOpen={(a) => setForm({ id: a.id, employee_id: a.employee_id, type: a.type, date_from: a.date_from, date_to: a.date_to, comment: a.comment || '' })}
         onImpact={setImpactFor}
       />
 
+      <DayoffLedger
+        employees={employees}
+        grants={grants}
+        onChanged={refreshAll}
+        onOpenGrant={(empId) => setGrantFor({ empId })}
+        onToast={toast}
+        portalUrl={meta?.portalUrl}
+      />
+
+      {grantFor !== null && (
+        <GrantDayoffModal
+          employees={employees}
+          initialEmployeeId={grantFor.empId}
+          onClose={() => setGrantFor(null)}
+          onSaved={() => {
+            setGrantFor(null);
+            refreshAll();
+          }}
+          onToast={toast}
+        />
+      )}
       {form && <AbsenceForm initial={form} onClose={() => setForm(null)} onSaved={afterSave} onImpact={(id) => { setForm(null); setImpactFor(id); }} />}
       {importing && <AbsenceImport onClose={() => setImporting(false)} onDone={() => reload()} onImpact={(id) => setImpactFor(id)} />}
       {impactFor !== null && <ImpactModal absenceId={impactFor} onClose={() => { setImpactFor(null); reload(); }} />}
@@ -189,13 +227,19 @@ export function AbsencesPage() {
   );
 }
 
-/** Остаток отгулов: «отгулы: 2», минус — красным */
+/** Остаток отгулов и долг к отработке */
 export function DayoffChip({ employee }: { employee: Employee }) {
   const d = employee.dayoff;
-  if (!d || (d.granted === 0 && d.used === 0)) return null;
+  if (!d || (d.granted === 0 && d.used === 0 && d.to_work === 0)) return null;
+  const tip = `Выдано ${fmtDays(d.granted)}, использовано ${fmtDays(d.used)}, доступно ${fmtDays(d.left)}, к отработке ${fmtDays(d.to_work)}`;
   return (
-    <span className={`chip ${d.left < 0 ? 'danger' : d.left > 0 ? 'ok' : 'muted'}`} title={`Отгулы: выдано ${d.granted}, использовано ${d.used}, остаток ${d.left}`}>
-      отгулы {d.left}
+    <span className="dayoff-chips" title={tip}>
+      <span className={`chip ${d.left < 0 ? 'danger' : d.left > 0 ? 'ok' : 'muted'}`}>
+        дост. {fmtDays(d.left)}
+      </span>
+      {d.to_work > 0 && (
+        <span className="chip warn">отработать {fmtDays(d.to_work)}</span>
+      )}
     </span>
   );
 }
@@ -210,6 +254,7 @@ function Summary({
   onYearChange,
   onJumpCalendar,
   onAddVacation,
+  onGrantDayoff,
   onOpen,
   onImpact,
 }: {
@@ -220,10 +265,11 @@ function Summary({
   onYearChange: (year: number) => void;
   onJumpCalendar: (year: number) => void;
   onAddVacation: (employeeId: number) => void;
+  onGrantDayoff: (employeeId: number) => void;
   onOpen: (a: Absence) => void;
   onImpact: (id: number) => void;
 }) {
-  const { employees, reloadEmployees, toast } = useApp();
+  const { employees } = useApp();
   const [filter, setFilter] = useState<VacationFilter>('all');
   const today = toYmd(new Date().toISOString());
 
@@ -242,14 +288,6 @@ function Summary({
     return employees;
   }, [employees, filter, missingSet, completeness]);
 
-  const adjust = async (e: Employee, delta: number) => {
-    try {
-      await api.post(`/employees/${e.id}/dayoffs`, { delta });
-      reloadEmployees();
-    } catch (err: any) {
-      toast(err.message, 'error');
-    }
-  };
   const upcoming = absences.filter((a) => a.date_to >= today).sort((a, b) => a.date_from.localeCompare(b.date_from));
 
   return (
@@ -330,7 +368,7 @@ function Summary({
         <div className="table-wrap">
           <table className="table">
             <thead>
-              <tr><th>Сотрудник</th><th title="Выдано / использовано / остаток">Отгулы</th><th>Отпуск {summaryYear}</th><th>Больничные {summaryYear}</th><th>Статус</th></tr>
+              <tr><th>Сотрудник</th><th title="Доступно / к отработке / выдано / использовано">Отгулы</th><th>Отпуск {summaryYear}</th><th>Больничные {summaryYear}</th><th>Статус</th></tr>
             </thead>
             <tbody>
               {visibleEmployees.length === 0 && (
@@ -346,7 +384,7 @@ function Summary({
               )}
               {visibleEmployees.map((e) => {
                 const s = completeness.byEmployee[e.id] ?? { vacationDays: 0, vacationPeriods: 0, sickDays: 0, dayoffDays: 0, hasVacation: false };
-                const d = e.dayoff || { granted: 0, used: 0, left: 0 };
+                const d = e.dayoff || { granted: 0, used: 0, left: 0, to_work: 0, open_grants: 0, legacy_granted: 0 };
                 return (
                   <tr key={e.id}>
                     <td>
@@ -357,12 +395,30 @@ function Summary({
                       </span>
                     </td>
                     <td>
-                      <span className="dayoff-cell">
-                        <button className="btn ghost xs" title="Списать день" onClick={() => adjust(e, -1)}>−</button>
-                        <b className={d.left < 0 ? 'danger-text' : ''}>{d.left}</b>
-                        <button className="btn ghost xs" title="Выдать день" onClick={() => adjust(e, 1)}>+</button>
-                        <span className="muted small">выдано {d.granted}, исп. {d.used}</span>
-                      </span>
+                      <div className="dayoff-cell-stack">
+                        <div className="dayoff-cell">
+                          <span className="dayoff-balance">
+                            <span className="muted small">дост.</span>{' '}
+                            <b className={d.left < 0 ? 'danger-text' : ''}>{fmtDays(d.left)}</b>
+                          </span>
+                          {d.to_work > 0 && (
+                            <span className="chip warn" title={`К отработке: ${fmtDays(d.to_work)} дн.`}>
+                              отработать {fmtDays(d.to_work)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="btn ghost xs"
+                            onClick={() => onGrantDayoff(e.id)}
+                            title="Выдать отгул"
+                          >
+                            + Выдать
+                          </button>
+                        </div>
+                        <div className="muted small">
+                          выдано {fmtDays(d.granted)}, исп. {fmtDays(d.used)}
+                        </div>
+                      </div>
                     </td>
                     <td className="nums">
                       {s.vacationDays > 0 ? (
@@ -492,7 +548,7 @@ function AbsenceForm({ initial, onClose, onSaved, onImpact }: {
         <div className="muted small">Дней: <b>{wd}</b> (календарных, включая первый и последний)</div>
         {leftAfter !== null && (
           <div className={`form-hint ${leftAfter < 0 ? 'danger' : 'ok'}`}>
-            Отгулов останется: <b>{leftAfter}</b>
+            Отгулов останется: <b>{fmtDays(leftAfter)}</b>
             {leftAfter < 0 && ' — отгулы уйдут в минус'}
           </div>
         )}
