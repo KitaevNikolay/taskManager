@@ -64,7 +64,7 @@ const savedMode = (): NotesMode => {
 };
 
 export function NotesPage() {
-  const { toast, version, openTask, employees } = useApp();
+  const { toast, version, openTask, openQuickNote, employees } = useApp();
   const [tabs, setTabs] = useState<Tab[] | null>(null);
   const [tabId, setTabId] = useState<number | null>(() => Number(hashParams().get('tab')) || null);
   const [link, setLink] = useState<Link | null>(() => parseLink(hashParams().get('link')));
@@ -382,6 +382,13 @@ export function NotesPage() {
           </div>
           <button className="btn" onClick={openDaily} title="Заметка на сегодня: кто отсутствует, сроки и план дня">Сегодня</button>
           <button className="btn" onClick={() => setVaultOpen(true)} title="Выгрузка заметок в Markdown для Obsidian">Obsidian</button>
+          <button
+            className="btn quick-note-btn"
+            onClick={openQuickNote}
+            title="Быстро записать мысль без выбора таба (сохранится в «Быстрые заметки», Alt+N)"
+          >
+            ⚡ Быстрая заметка
+          </button>
           <button
             className="btn callpad-btn"
             onClick={openCallpad}

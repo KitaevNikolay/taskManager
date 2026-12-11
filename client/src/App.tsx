@@ -12,6 +12,7 @@ import { AttentionPage } from './pages/Attention';
 // Заметки тянут редактор (TipTap) — грузим отдельным чанком
 const NotesPage = lazy(() => import('./pages/Notes').then((m) => ({ default: m.NotesPage })));
 import { TaskDrawer } from './components/TaskDrawer';
+import { QuickNoteModal } from './components/QuickNoteModal';
 import { currentSubscription, showLocal } from './push';
 import { applyTheme, type ThemePref } from './theme';
 import { LoginScreen, ResetScreen, SetupScreen, type AuthStatus } from './components/Auth';
@@ -31,6 +32,7 @@ interface Ctx {
   /** Растёт при фоновом обновлении снимков дашборда (SSE) */
   dashboardVersion: number;
   openTask: (id: number) => void;
+  openQuickNote: () => void;
   toast: (text: string, tone?: 'error' | 'ok' | 'info') => void;
   unread: number;
   refreshUnread: () => void;
@@ -140,6 +142,8 @@ function Shell({ user }: { user: User }) {
   const [version, setVersion] = useState(0);
   const [dashboardVersion, setDashboardVersion] = useState(0);
   const [taskId, setTaskId] = useState<number | null>(null);
+  const [quickNoteOpen, setQuickNoteOpen] = useState(false);
+  const openQuickNote = useCallback(() => setQuickNoteOpen(true), []);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [unread, setUnread] = useState(0);
   const [warnHours, setWarnHours] = useState(24);
@@ -230,9 +234,21 @@ function Shell({ user }: { user: User }) {
     document.title = unread > 0 ? `(${unread > 99 ? '99+' : unread}) Стасик` : 'Стасик';
   }, [unread]);
 
+  // Горячая клавиша Alt+N — быстрая заметка с любой страницы
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyN') {
+        e.preventDefault();
+        setQuickNoteOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const ctx = useMemo<Ctx>(
-    () => ({ user, isAdmin: user.role === 'admin', meta, reloadMeta, employees, reloadEmployees, version, bump, dashboardVersion, openTask: setTaskId, toast, unread, refreshUnread, warnHours, pushActive, refreshPush }),
-    [user, meta, reloadMeta, employees, reloadEmployees, version, bump, dashboardVersion, toast, unread, refreshUnread, warnHours, pushActive, refreshPush],
+    () => ({ user, isAdmin: user.role === 'admin', meta, reloadMeta, employees, reloadEmployees, version, bump, dashboardVersion, openTask: setTaskId, openQuickNote, toast, unread, refreshUnread, warnHours, pushActive, refreshPush }),
+    [user, meta, reloadMeta, employees, reloadEmployees, version, bump, dashboardVersion, openQuickNote, toast, unread, refreshUnread, warnHours, pushActive, refreshPush],
   );
   const Page = NAV_PAGES.find((p) => p.id === route)?.el || HIDDEN_PAGES[route] || NAV_PAGES[0].el;
   const knownRoute = NAV_PAGES.some((x) => x.id === route) || route in HIDDEN_PAGES;
@@ -258,6 +274,14 @@ function Shell({ user }: { user: User }) {
             ))}
           </nav>
           <div className="topbar-right">
+            <button
+              type="button"
+              className="btn sm quick-note-btn"
+              title="Быстрая заметка в «Быстрые заметки» (Alt+N)"
+              onClick={openQuickNote}
+            >
+              ⚡ Быстрая заметка
+            </button>
             <SyncIndicator />
             <a className={`btn ghost sm notify-link ${pushActive ? 'on' : ''}`} href="#/settings?notify" title={pushActive ? 'Оповещения в браузере включены' : 'Включить оповещения в браузере'}>
               {pushActive ? '🔔' : '🔕'}
@@ -278,6 +302,7 @@ function Shell({ user }: { user: User }) {
           </Suspense>
         </main>
         {taskId !== null && <TaskDrawer taskId={taskId} onClose={() => setTaskId(null)} />}
+        {quickNoteOpen && <QuickNoteModal onClose={() => setQuickNoteOpen(false)} />}
         <div className="toasts">
           {toasts.map((t) => (
             <div key={t.id} className={`toast ${t.tone}`}>{t.text}</div>

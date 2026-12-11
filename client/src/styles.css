@@ -1253,6 +1253,28 @@ button.load-task { display: block; overflow: hidden; text-overflow: ellipsis; }
   background: color-mix(in srgb, var(--ok) 24%, var(--surface));
   border-color: var(--ok);
 }
+.btn.quick-note-btn {
+  background: color-mix(in srgb, var(--n-yellow) 18%, var(--surface));
+  border-color: color-mix(in srgb, var(--n-yellow) 60%, var(--border));
+  color: var(--text);
+  font-weight: 600;
+}
+.btn.quick-note-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--n-yellow) 28%, var(--surface));
+  border-color: var(--n-yellow);
+}
+.quick-note-modal {
+  width: min(560px, 94vw);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 4px solid var(--n-yellow);
+}
+.quick-note-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.quick-note-head h2 { margin: 0 0 2px; font-size: 16.5px; }
+.quick-note-title { font-weight: 600; font-size: 14.5px; }
+.quick-note-text { width: 100%; resize: vertical; font-size: 14px; line-height: 1.45; }
+.quick-note-foot { flex-wrap: wrap; gap: 8px; }
 .btn.slice-btn {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));

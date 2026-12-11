@@ -322,3 +322,22 @@ test('GET /notes?reminders=1, /notes/reminders/count, and PATCH /notes/:id conte
   assert.equal(patched.status, 200);
   assert.ok(patched.data.content.includes('data-checked="true"'));
 });
+
+test('POST /notes/quick creates inbox tab automatically and linkifies pasted URLs', async () => {
+  const empty = await apiReq('POST', '/notes/quick', { text: '   ' }, 1);
+  assert.equal(empty.status, 400);
+
+  const q1 = await apiReq('POST', '/notes/quick', {
+    text: 'Посмотреть макет https://example.com/mock\nОбсудить завтра',
+    remind_on: '2026-12-20',
+  }, 1);
+  assert.equal(q1.status, 200);
+  assert.equal(q1.data.tab_title, 'Быстрые заметки');
+  assert.ok(q1.data.content.includes('href="https://example.com/mock"'));
+  assert.equal(q1.data.remind_on, '2026-12-20');
+
+  const q2 = await apiReq('POST', '/notes/quick', { title: 'Мысль', text: 'Проверить метрики' }, 1);
+  assert.equal(q2.status, 200);
+  // Reuses the same auto-created tab
+  assert.equal(q2.data.tab_id, q1.data.tab_id);
+});

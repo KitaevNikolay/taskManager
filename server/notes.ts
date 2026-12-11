@@ -240,6 +240,51 @@ notesApi.post('/notes/daily', (req, res) => {
   res.json(parseNote(q.get('SELECT * FROM notes WHERE id = ?', id)));
 });
 
+// ---------- Быстрая заметка (инбокс без выбора таба) ----------
+function plainTextToHtml(text: string): string {
+  const linkify = (line: string) =>
+    escHtml(line).replace(
+      /(https?:\/\/[^\s<>"']+)/g,
+      '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>',
+    );
+  return text
+    .split(/\r?\n/)
+    .map((line) => `<p>${line.trim() ? linkify(line) : '<br>'}</p>`)
+    .join('');
+}
+
+notesApi.post('/notes/quick', (req, res) => {
+  const u = uid(req);
+  const title = String(req.body?.title || '').trim().slice(0, 200) || null;
+  const rawText = String(req.body?.text || '').trim().slice(0, MAX_CONTENT);
+  if (!title && !rawText) throw new BadRequest('Введите текст заметки');
+  const remind = req.body?.remind_on ? String(req.body.remind_on).trim() : null;
+  if (remind && !isYmd(remind)) throw new BadRequest('Некорректная дата напоминания');
+
+  const html = rawText ? plainTextToHtml(rawText) : '';
+  const id = q.tx(() => {
+    const existing = q.get<{ id: number }>('SELECT id FROM note_tabs WHERE user_id = ? AND title = ?', u, 'Быстрые заметки');
+    const tabId = existing
+      ? existing.id
+      : (() => {
+          const last = q.get<{ m: number }>('SELECT COALESCE(MAX(sort_order), 0) AS m FROM note_tabs WHERE user_id = ?', u)!.m;
+          return Number(q.run('INSERT INTO note_tabs(user_id, title, color, sort_order) VALUES(?,?,?,?)', u, 'Быстрые заметки', 'yellow', last + 1).lastInsertRowid);
+        })();
+    q.run('UPDATE notes SET sort_order = sort_order + 1 WHERE tab_id = ?', tabId);
+    const r = q.run(
+      `INSERT INTO notes(tab_id, title, content, content_text, color, pinned, done, remind_on, sort_order, created_at, updated_at)
+       VALUES(?,?,?,?,?,0,0,?,0,?,?)`,
+      tabId, title, html, rawText, 'yellow', remind, now(), now(),
+    );
+    const noteId = Number(r.lastInsertRowid);
+    syncLinks(u, noteId, html);
+    return noteId;
+  });
+  runRulesFor(u);
+  scheduleVaultExport(u);
+  res.json(parseNote(q.get(`${LIST_SQL} WHERE n.id = ?`, id)));
+});
+
 // ---------- Блокнот созвона ----------
 notesApi.post('/notes/callpad', (req, res) => {
   const u = uid(req);
