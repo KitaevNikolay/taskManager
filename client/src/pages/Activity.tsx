@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   addDays, api, fmtDateTime, fmtDuration, fmtYmd, fmtYmdShort, isWeekend, toYmd,
-  type ActKind, type ActTask, type ActivityReport, type Department, type Employee,
+  type ActKind, type ActTask, type ActivityProjectOption, type ActivityReport, type Department, type Employee,
 } from '../api';
 import { useApp } from '../App';
 import { DepartmentDot } from '../components/Departments';
@@ -280,14 +280,15 @@ type TimeFilter = 'all' | 'with' | 'without';
 type ViewMode = 'tasks' | 'projects';
 
 export function ActivityPage() {
-  const { employees, meta, openTask, toast } = useApp();
+  const { employees, meta, version, openTask, toast } = useApp();
   const [preset, setPreset] = useState<Preset>('lastWeek');
   const [range, setRange] = useState<[string, string]>(() => presetRange('lastWeek'));
   const [emp, setEmp] = useState<number | null>(() => Number(new URLSearchParams(location.hash.split('?')[1] || '').get('employee')) || null);
   const [projectFilter, setProjectFilter] = useState<string>('all');
+  const [availProjects, setAvailProjects] = useState<ActivityProjectOption[]>([]);
   const [viewMode, setViewMode] = useState<ViewMode>('tasks');
   const [data, setData] = useState<ActivityReport | null>(null);
-  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [loadedParams, setLoadedParams] = useState<{ from: string; to: string; emp: number | null; project: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<Set<number>>(new Set());
@@ -297,22 +298,43 @@ export function ActivityPage() {
   const [from, to] = range;
   const valid = !!from && !!to && from <= to;
   const departments = useMemo(() => meta?.departments || [], [meta]);
-  const currentKey = `${from}|${to}|${emp ?? ''}`;
-  const dirty = data !== null && loadedKey !== currentKey;
 
-  const load = (refresh = false, empOverride?: number | null) => {
+  useEffect(() => {
+    let cancelled = false;
+    api.get<ActivityProjectOption[]>('/activity/projects').then((list) => { if (!cancelled) setAvailProjects(list); }).catch(() => null);
+    return () => { cancelled = true; };
+  }, [version, meta]);
+
+  // Если уже собран полный отчёт по всем проектам (loadedParams.project === 'all'), переключение проекта
+  // работает мгновенно локально без повторного запроса в Б24; иначе смена проекта требует пересбора.
+  const dirty = data !== null && loadedParams !== null && (
+    loadedParams.from !== from
+    || loadedParams.to !== to
+    || loadedParams.emp !== emp
+    || (loadedParams.project !== projectFilter && loadedParams.project !== 'all')
+  );
+
+  const projectQueryParam = (projKey: string) => {
+    if (projKey === 'none') return '&project=0';
+    if (projKey.startsWith('g:')) return `&project=${projKey.slice(2)}`;
+    return '';
+  };
+
+  const load = (refresh = false, empOverride?: number | null, projOverride?: string) => {
     if (!valid || !employees.length) return;
     const targetEmp = empOverride !== undefined ? empOverride : emp;
-    const key = `${from}|${to}|${targetEmp ?? ''}`;
+    const targetProj = projOverride !== undefined ? projOverride : projectFilter;
     const id = ++reqId.current;
     setLoading(true);
     setError('');
     api
-      .get<ActivityReport>(`/activity?from=${from}&to=${to}${targetEmp ? `&employee=${targetEmp}` : ''}${refresh ? '&refresh=1' : ''}`)
+      .get<ActivityReport>(
+        `/activity?from=${from}&to=${to}${targetEmp ? `&employee=${targetEmp}` : ''}${projectQueryParam(targetProj)}${refresh ? '&refresh=1' : ''}`,
+      )
       .then((r) => {
         if (id === reqId.current) {
           setData(r);
-          setLoadedKey(key);
+          setLoadedParams({ from, to, emp: targetEmp, project: targetProj });
           setOpen(new Set());
           setCollapsedProjects(new Set());
         }
@@ -330,42 +352,186 @@ export function ActivityPage() {
     () => (data ? groupActivityByProject(data.tasks, departments) : []),
     [data, departments],
   );
-  const effectiveProjectFilter =
-    projectFilter !== 'all' && data && !allProjectGroups.some((g) => g.key === projectFilter) ? 'all' : projectFilter;
-  useEffect(() => {
-    if (data && projectFilter !== 'all' && !allProjectGroups.some((g) => g.key === projectFilter)) {
-      setProjectFilter('all');
-    }
-  }, [data, allProjectGroups, projectFilter]);
 
+  // Объединённый каталог проектов: локальные отделы + группы из задач + группы, пришедшие из загруженного отчёта Б24
+  const mergedProjects = useMemo(() => {
+    const map = new Map<string, {
+      key: string;
+      title: string;
+      color: string | null;
+      connected: boolean;
+      leadId: number | null;
+      leadName: string | null;
+      empIds: Set<number>;
+      reportTasks: number | null;
+      localTasks: number;
+    }>();
+
+    for (const p of availProjects) {
+      const ids = new Set(p.employee_ids);
+      if (p.lead_id) ids.add(p.lead_id);
+      map.set(p.key, {
+        key: p.key,
+        title: p.title,
+        color: p.color,
+        connected: p.connected,
+        leadId: p.lead_id,
+        leadName: p.lead_name,
+        empIds: ids,
+        reportTasks: null,
+        localTasks: p.tasks_count,
+      });
+    }
+    // Фолбэк до прихода /activity/projects
+    if (!availProjects.length) {
+      for (const d of departments) {
+        const key = `g:${d.group_id}`;
+        const ids = new Set<number>();
+        if (d.lead_id) ids.add(d.lead_id);
+        map.set(key, {
+          key,
+          title: d.title,
+          color: d.color || null,
+          connected: true,
+          leadId: d.lead_id ?? null,
+          leadName: d.lead_name ?? null,
+          empIds: ids,
+          reportTasks: null,
+          localTasks: d.open_count ?? 0,
+        });
+      }
+    }
+    for (const g of allProjectGroups) {
+      const existing = map.get(g.key);
+      const contrib = Object.keys(g.perEmp).map(Number);
+      if (existing) {
+        existing.reportTasks = g.tasks.length;
+        for (const id of contrib) existing.empIds.add(id);
+      } else {
+        map.set(g.key, {
+          key: g.key,
+          title: g.title,
+          color: g.color,
+          connected: false,
+          leadId: g.leadId,
+          leadName: g.leadName,
+          empIds: new Set(contrib),
+          reportTasks: g.tasks.length,
+          localTasks: 0,
+        });
+      }
+    }
+    return [...map.values()];
+  }, [availProjects, departments, allProjectGroups]);
+
+  const projectByKey = useMemo(() => new Map(mergedProjects.map((p) => [p.key, p])), [mergedProjects]);
+  const selectedProjectInfo = projectFilter === 'all' ? null : projectByKey.get(projectFilter) || null;
+
+  // Двусторонняя синхронизация фильтров «Проект» ↔ «Сотрудник»
+  const handleProjectChange = (nextKey: string) => {
+    setProjectFilter(nextKey);
+    if (nextKey !== 'all' && emp !== null) {
+      const info = projectByKey.get(nextKey);
+      if (info && info.empIds.size > 0 && !info.empIds.has(emp)) {
+        setEmp(null);
+      }
+    }
+  };
+
+  const handleEmpChange = (nextEmp: number | null) => {
+    setEmp(nextEmp);
+    if (nextEmp !== null && projectFilter !== 'all') {
+      const info = projectByKey.get(projectFilter);
+      if (info && info.empIds.size > 0 && !info.empIds.has(nextEmp)) {
+        setProjectFilter('all');
+      }
+    }
+  };
+
+  // При локальном срезе полного отчёта применяем projectReportView; если отчёт уже собран под конкретный проект — показываем как есть
+  const effectiveSliceKey = loadedParams?.project === 'all' ? projectFilter : 'all';
   const viewData = useMemo(
-    () => (data ? projectReportView(data, effectiveProjectFilter) : null),
-    [data, effectiveProjectFilter],
+    () => (data ? projectReportView(data, effectiveSliceKey) : null),
+    [data, effectiveSliceKey],
   );
 
   const byId = useMemo(() => new Map(employees.map((e, i) => [e.id, { e, i }])), [employees]);
   const name = (id: number) => byId.get(id)?.e.name || `#${id}`;
   const color = (id: number) => employeeColor(byId.get(id)?.i ?? (Math.abs(id) % 24));
+
+  const scopedEmployees = useMemo(() => {
+    if (!selectedProjectInfo || selectedProjectInfo.empIds.size === 0) return employees;
+    return employees.filter((e) => selectedProjectInfo.empIds.has(e.id));
+  }, [employees, selectedProjectInfo]);
+
   const empOptions = useMemo<SearchOption[]>(() => [
-    { value: '', label: `Все сотрудники (${employees.length})` },
-    ...employees.map((e: Employee) => ({
+    {
+      value: '',
+      label: selectedProjectInfo
+        ? `Все по проекту (${scopedEmployees.length})`
+        : `Все сотрудники (${employees.length})`,
+    },
+    ...scopedEmployees.map((e: Employee) => ({
       value: String(e.id),
       label: e.name,
       sub: e.department || e.position || undefined,
-      badge: e.lead_departments?.length ? 'РП' : undefined,
+      badge: selectedProjectInfo?.leadId === e.id
+        ? 'РП'
+        : (!selectedProjectInfo && e.lead_departments?.length ? 'РП' : undefined),
       keywords: [e.position, e.department, ...(e.lead_departments?.map((d) => d.title) || [])].filter(Boolean).join(' '),
     })),
-  ], [employees]);
-  const projectOptions = useMemo<SearchOption[]>(() => [
-    { value: 'all', label: `Все проекты (${allProjectGroups.length})` },
-    ...allProjectGroups.map((g) => ({
-      value: g.key,
-      label: g.title,
-      color: g.color,
-      sub: `${g.tasks.length} зад.`,
-      keywords: g.leadName || undefined,
-    })),
-  ], [allProjectGroups]);
+  ], [scopedEmployees, employees.length, selectedProjectInfo]);
+
+  const scopedProjects = useMemo(() => {
+    if (emp === null) return mergedProjects;
+    return mergedProjects.filter((p) => p.key === projectFilter || p.empIds.has(emp));
+  }, [mergedProjects, emp, projectFilter]);
+
+  const projectOptions = useMemo<SearchOption[]>(() => {
+    const connected = scopedProjects.filter((p) => p.connected);
+    const external = scopedProjects.filter((p) => !p.connected && p.key !== 'none');
+    const noneProj = scopedProjects.find((p) => p.key === 'none');
+    const useGroups = connected.length > 0 && external.length > 0;
+    const subFor = (p: (typeof scopedProjects)[number]) => {
+      if (p.reportTasks !== null) return `${p.reportTasks} зад.`;
+      if (p.empIds.size > 0) return `${p.empIds.size} чел.`;
+      return undefined;
+    };
+    const out: SearchOption[] = [{ value: 'all', label: `Все проекты (${scopedProjects.length})` }];
+    for (const p of connected) {
+      out.push({
+        value: p.key,
+        label: p.title,
+        color: p.color,
+        group: useGroups ? 'Отделы' : undefined,
+        sub: subFor(p),
+        keywords: p.leadName || undefined,
+      });
+    }
+    for (const p of external) {
+      out.push({
+        value: p.key,
+        label: p.title,
+        group: useGroups ? 'Проекты из задач' : undefined,
+        sub: subFor(p),
+      });
+    }
+    if (noneProj) {
+      out.push({
+        value: 'none',
+        label: noneProj.title,
+        sub: subFor(noneProj),
+      });
+    }
+    return out;
+  }, [scopedProjects]);
+
+  const collectLabel = useMemo(() => {
+    if (emp && selectedProjectInfo) return `Собрать отчёт: ${name(emp)} · ${selectedProjectInfo.title}`;
+    if (emp) return `Собрать отчёт: ${name(emp)}`;
+    if (selectedProjectInfo) return `Собрать отчёт: ${selectedProjectInfo.title} (${scopedEmployees.length} чел.)`;
+    return `Собрать отчёт по всем (${employees.length} чел.)`;
+  }, [emp, selectedProjectInfo, scopedEmployees.length, employees.length, byId]); // eslint-disable-line react-hooks/exhaustive-deps
   const leadBadge = (id: number) => {
     const deps = byId.get(id)?.e.lead_departments;
     if (!deps?.length) return null;
@@ -498,25 +664,23 @@ export function ActivityPage() {
           <span className="muted nums">{fmtYmd(from)} — {fmtYmd(to)}</span>
         )}
         <SearchSelect
+          value={projectFilter}
+          options={projectOptions}
+          onChange={handleProjectChange}
+          clearValue="all"
+          placeholder="Все проекты"
+          searchPlaceholder="Поиск проекта…"
+          ariaLabel="Фильтр по проекту"
+        />
+        <SearchSelect
           value={emp ? String(emp) : ''}
           options={empOptions}
-          onChange={(v) => setEmp(v ? Number(v) : null)}
+          onChange={(v) => handleEmpChange(v ? Number(v) : null)}
           clearValue=""
           placeholder="Все сотрудники"
           searchPlaceholder="Поиск сотрудника, отдела…"
           ariaLabel="Фильтр по сотруднику"
         />
-        {data && (
-          <SearchSelect
-            value={effectiveProjectFilter}
-            options={projectOptions}
-            onChange={setProjectFilter}
-            clearValue="all"
-            placeholder="Все проекты"
-            searchPlaceholder="Поиск проекта…"
-            ariaLabel="Фильтр по проекту"
-          />
-        )}
         <span className="act-filters-right">
           {loading && <span className="muted small">Собираю данные из Битрикс24…</span>}
           {data && !loading && <span className="muted small" title="Отчёт кешируется: прошедший период — на 30 мин, текущий — на 3 мин">данные на {fmtDateTime(data.generatedAt)}</span>}
@@ -538,10 +702,10 @@ export function ActivityPage() {
       {!data && !loading && employees.length > 0 && (
         <div className="card act-empty">
           <p className="muted">
-            Выберите период и сотрудника (или оставьте <b>«Все сотрудники»</b>) и запустите сбор отчёта вручную — так страница не нагружает Битрикс24 при каждом открытии.
+            Выберите период, проект и сотрудника (или оставьте <b>«Все проекты» / «Все сотрудники»</b>) и запустите сбор отчёта вручную — так страница не нагружает Битрикс24 при каждом открытии.
           </p>
           <button className="btn primary" onClick={() => load(false)} disabled={!valid}>
-            Собрать отчёт{emp ? `: ${name(emp)}` : ` по всем (${employees.length} чел.)`}
+            {collectLabel}
           </button>
         </div>
       )}
@@ -566,11 +730,11 @@ export function ActivityPage() {
           <div className="act-charts">
             <div className="card">
               <div className="viz-head"><h3>Часы по дням</h3><Legend {...series} totals={viewData.totals} /></div>
-              <DayChart key={`${viewData.generatedAt}:${effectiveProjectFilter}`} days={viewData.days} daily={viewData.daily} {...series} />
+              <DayChart key={`${viewData.generatedAt}:${effectiveSliceKey}`} days={viewData.days} daily={viewData.daily} {...series} />
             </div>
             <div className="card">
               <div className="viz-head"><h3>Больше всего времени</h3></div>
-              <TopTasks key={`${viewData.generatedAt}:${effectiveProjectFilter}`} tasks={tasks} {...series} onOpen={openCard} />
+              <TopTasks key={`${viewData.generatedAt}:${effectiveSliceKey}`} tasks={tasks} {...series} onOpen={openCard} />
             </div>
           </div>
 

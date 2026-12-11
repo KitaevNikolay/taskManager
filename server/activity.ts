@@ -110,26 +110,52 @@ function describe(i: HistoryItem, names: Map<number, string>): { kind: Kind; tex
 
 const zero = (): Counters => ({ seconds: 0, entries: 0, status: 0, stage: 0, other: 0 });
 
-export async function buildReport(userId: number, empIds: number[], from: string, to: string): Promise<ActivityReport> {
+export async function buildReport(
+  userId: number,
+  empIds: number[],
+  from: string,
+  to: string,
+  projectGroupId?: number,
+): Promise<ActivityReport> {
   const fromIso = mskIso(from, '00:00:00');
   const toIso = mskIso(addDays(to, 1), '00:00:00');
   const fromMs = Date.parse(fromIso);
   const toMs = Date.parse(toIso);
   const emps = new Set(empIds);
 
-  const elapsed = await fetchElapsed(empIds, fromIso, toIso);
+  const elapsedAll = await fetchElapsed(empIds, fromIso, toIso);
 
-  // Задачи-кандидаты: сотрудник в любой роли и была активность с начала периода; плюс задачи с учтённым временем
+  const taskGroupId = (b?: B24Task) => {
+    const g = b?.group && !Array.isArray(b.group) ? b.group : null;
+    const raw = Number(b?.groupId) || Number(g?.id) || 0;
+    return raw > 0 ? raw : 0;
+  };
+
+  // Задачи-кандидаты: при фильтре по конкретной группе Б24 делаем один запрос по GROUP_ID вместо N обходов по сотрудникам
   const info = new Map<number, B24Task>();
-  for (const id of empIds) {
-    for (const t of await listTasks({ MEMBER: id, '>=ACTIVITY_DATE': fromIso }, TASK_FIELDS)) info.set(Number(t.id), t);
+  if (projectGroupId !== undefined && projectGroupId > 0) {
+    const filter: Record<string, unknown> = { GROUP_ID: projectGroupId, '>=ACTIVITY_DATE': fromIso };
+    if (empIds.length === 1) filter.MEMBER = empIds[0];
+    for (const t of await listTasks(filter, TASK_FIELDS)) info.set(Number(t.id), t);
+  } else {
+    for (const id of empIds) {
+      for (const t of await listTasks({ MEMBER: id, '>=ACTIVITY_DATE': fromIso }, TASK_FIELDS)) info.set(Number(t.id), t);
+    }
   }
-  const missing = [...new Set(elapsed.map((e) => Number(e.TASK_ID)))].filter((id) => !info.has(id));
+  const missing = [...new Set(elapsedAll.map((e) => Number(e.TASK_ID)))].filter((id) => !info.has(id));
   for (let i = 0; i < missing.length; i += 50) {
     for (const t of await listTasks({ ID: missing.slice(i, i + 50) }, TASK_FIELDS)) info.set(Number(t.id), t);
   }
 
-  const ids = [...new Set([...info.keys(), ...missing])];
+  const allIds = [...new Set([...info.keys(), ...missing])];
+  const ids = projectGroupId === undefined
+    ? allIds
+    : allIds.filter((id) => taskGroupId(info.get(id)) === projectGroupId);
+  const allowedIds = new Set(ids);
+  const elapsed = projectGroupId === undefined
+    ? elapsedAll
+    : elapsedAll.filter((e) => allowedIds.has(Number(e.TASK_ID)));
+
   const cmds: Record<string, [string, Record<string, unknown>]> = {};
   for (const id of ids) cmds[`h${id}`] = ['tasks.task.history.list', { taskId: id }];
   const { result } = ids.length ? await batch(cmds) : { result: {} as Record<string, any> };
@@ -224,12 +250,118 @@ export async function buildReport(userId: number, empIds: number[], from: string
 // Прошедший период почти не меняется, текущий — обновляем чаще.
 const cache = new Map<string, { expires: number; report: Promise<ActivityReport> }>();
 
+/** Проекты для предфильтрации активности (с привязанными сотрудниками для синхронизации фильтров) */
+activityApi.get('/activity/projects', (req, res) => {
+  const u = uid(req);
+  const empTasks = q.all<{ group_id: number; group_name: string | null; responsible_id: number; cnt: number }>(
+    `SELECT COALESCE(t.group_id, 0) AS group_id, MAX(t.group_name) AS group_name, t.responsible_id, COUNT(*) AS cnt
+     FROM tasks t
+     WHERE t.responsible_id IN (SELECT id FROM employees WHERE user_id = ?)
+     GROUP BY COALESCE(t.group_id, 0), t.responsible_id`,
+    u,
+  );
+  const empsByGroup = new Map<number, Set<number>>();
+  const countByGroup = new Map<number, number>();
+  const nameByGroup = new Map<number, string>();
+  for (const row of empTasks) {
+    const gid = row.group_id || 0;
+    let set = empsByGroup.get(gid);
+    if (!set) { set = new Set(); empsByGroup.set(gid, set); }
+    set.add(row.responsible_id);
+    countByGroup.set(gid, (countByGroup.get(gid) || 0) + row.cnt);
+    if (row.group_name?.trim() && !nameByGroup.has(gid)) nameByGroup.set(gid, row.group_name.trim());
+  }
+
+  const depts = q.all<{ group_id: number; title: string; color: string; lead_id: number | null; lead_name: string | null }>(
+    `SELECT d.group_id, d.title, d.color, d.lead_id, e.name AS lead_name
+     FROM departments d
+     LEFT JOIN employees e ON e.user_id = d.user_id AND e.id = d.lead_id
+     WHERE d.user_id = ?
+     ORDER BY d.sort_order, d.id`,
+    u,
+  );
+  const deptGroups = new Set(depts.map((d) => d.group_id));
+
+  const out: {
+    key: string;
+    group_id: number;
+    title: string;
+    color: string | null;
+    connected: boolean;
+    lead_id: number | null;
+    lead_name: string | null;
+    employee_ids: number[];
+    tasks_count: number;
+  }[] = [];
+
+  for (const d of depts) {
+    const ids = new Set(empsByGroup.get(d.group_id) || []);
+    if (d.lead_id) ids.add(d.lead_id);
+    out.push({
+      key: `g:${d.group_id}`,
+      group_id: d.group_id,
+      title: d.title,
+      color: d.color || null,
+      connected: true,
+      lead_id: d.lead_id ?? null,
+      lead_name: d.lead_name ?? null,
+      employee_ids: [...ids],
+      tasks_count: countByGroup.get(d.group_id) || 0,
+    });
+  }
+
+  const external = [...empsByGroup.keys()]
+    .filter((gid) => gid > 0 && !deptGroups.has(gid))
+    .map((gid) => ({
+      key: `g:${gid}`,
+      group_id: gid,
+      title: nameByGroup.get(gid) || `Проект #${gid}`,
+      color: null as string | null,
+      connected: false,
+      lead_id: null as number | null,
+      lead_name: null as string | null,
+      employee_ids: [...(empsByGroup.get(gid) || [])],
+      tasks_count: countByGroup.get(gid) || 0,
+    }))
+    .sort((a, b) => b.tasks_count - a.tasks_count || a.title.localeCompare(b.title, 'ru'));
+
+  out.push(...external);
+
+  if (empsByGroup.has(0)) {
+    out.push({
+      key: 'none',
+      group_id: 0,
+      title: 'Без проекта',
+      color: null,
+      connected: false,
+      lead_id: null,
+      lead_name: null,
+      employee_ids: [...(empsByGroup.get(0) || [])],
+      tasks_count: countByGroup.get(0) || 0,
+    });
+  }
+
+  res.json(out);
+});
+
 activityApi.get('/activity', async (req, res) => {
   const u = uid(req);
   const from = req.query.from;
   const to = req.query.to;
   if (!isYmd(from) || !isYmd(to) || from > to) throw new ScopeError(400, 'Укажите период: from и to в формате ГГГГ-ММ-ДД');
   if (daysIn(from, to).length > MAX_DAYS) throw new ScopeError(400, `Период не длиннее ${MAX_DAYS} дней`);
+
+  let projectGroupId: number | undefined;
+  const rawProj = req.query.project;
+  if (rawProj !== undefined && rawProj !== '') {
+    if (rawProj === '0' || rawProj === 'none') {
+      projectGroupId = 0;
+    } else {
+      const n = Number(rawProj);
+      if (!Number.isInteger(n) || n <= 0) throw new ScopeError(400, 'Некорректный ID проекта');
+      projectGroupId = n;
+    }
+  }
 
   let empIds: number[];
   if (req.query.employee) {
@@ -243,13 +375,13 @@ activityApi.get('/activity', async (req, res) => {
     return res.json({ from, to, generatedAt: new Date().toISOString(), employees: [], days: daysIn(from, to), daily: {}, totals: {}, tasks: [] });
   }
 
-  const key = `${u}|${from}|${to}|${[...empIds].sort((a, b) => a - b).join(',')}`;
+  const key = `${u}|${from}|${to}|${projectGroupId ?? 'all'}|${[...empIds].sort((a, b) => a - b).join(',')}`;
   const now = Date.now();
   for (const [k, v] of cache) if (v.expires < now) cache.delete(k);
   let hit = cache.get(key);
   if (!hit || req.query.refresh) {
     const ttl = to < todayYmd() ? 30 * 60e3 : 3 * 60e3;
-    hit = { expires: now + ttl, report: buildReport(u, empIds, from, to) };
+    hit = { expires: now + ttl, report: buildReport(u, empIds, from, to, projectGroupId) };
     cache.set(key, hit);
     hit.report.catch(() => cache.delete(key));
   }

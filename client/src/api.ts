@@ -178,6 +178,18 @@ export interface QueueProject {
   open_count: number;
 }
 
+export interface ActivityProjectOption {
+  key: string;
+  group_id: number;
+  title: string;
+  color: string | null;
+  connected: boolean;
+  lead_id: number | null;
+  lead_name: string | null;
+  employee_ids: number[];
+  tasks_count: number;
+}
+
 export interface Meta {
   portalUrl: string;
   selfUserId: number;
