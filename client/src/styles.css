@@ -1100,6 +1100,79 @@ button.load-task { display: block; overflow: hidden; text-overflow: ellipsis; }
   transition: width 0.3s ease;
 }
 
+.dash-abs-section { margin-bottom: 14px; }
+.dash-abs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.dash-abs-head h2 { margin: 0; font-size: 15px; }
+.dash-abs-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 1120px) { .dash-abs-grid { grid-template-columns: 1fr; } }
+
+.dash-abs-card {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.dash-abs-card .dash-chart-head { flex-wrap: wrap; gap: 6px; }
+.dash-abs-pills { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.dash-abs-type-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--abs);
+  background: color-mix(in srgb, var(--abs) 15%, transparent);
+}
+.dash-abs-empty { padding: 18px 0; text-align: center; }
+.dash-abs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.dash-abs-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  color: inherit;
+}
+.dash-abs-link-row:hover { border-color: var(--accent); }
+.dash-abs-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dash-abs-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.dash-abs-name {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--text);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+a.dash-abs-name:hover { color: var(--accent); }
+.dash-abs-sub { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: 12px; }
+.dash-abs-until { color: var(--text); font-weight: 600; }
+.dash-abs-comment { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }
+
 .dash-charts-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
