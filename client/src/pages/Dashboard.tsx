@@ -2,8 +2,8 @@
 // Читает серверные снимки из SQLite (обновляются фоном раз в час, без принудительного запроса в Б24).
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  api, fmtDuration, fmtYmd, fmtYmdShort, isWeekend,
-  type DashboardPeriod, type DashboardResponse,
+  ABSENCE_TYPES, addDays, api, fmtDuration, fmtYmd, fmtYmdShort, isWeekend, toYmd,
+  type Absence, type DashboardPeriod, type DashboardResponse,
 } from '../api';
 import { useApp } from '../App';
 import { Avatar } from '../components/TaskCard';
@@ -11,6 +11,10 @@ import { AbsenceBadge } from '../components/AbsenceBadge';
 import { DepartmentDot } from '../components/Departments';
 import { employeeColor } from './activityProjects';
 import { buildDashboardSummary, type DashboardEmployeeRow, type HourlyBucket } from './dashboardMetrics';
+import {
+  buildDashboardAbsences, daysLeftLabel, daysUntilLabel, fmtHalfDays,
+  type DashboardAbsencesView,
+} from './dashboardAbsences';
 
 const PERIODS: { id: DashboardPeriod; label: string }[] = [
   { id: 'today', label: 'Сегодня' },
@@ -53,13 +57,31 @@ function useTip(wrap: React.RefObject<HTMLDivElement | null>) {
 }
 
 export function DashboardPage() {
-  const { employees, meta, openTask, toast, dashboardVersion } = useApp();
+  const { employees, meta, openTask, toast, version, dashboardVersion } = useApp();
   const [period, setPeriod] = useState<DashboardPeriod>('today');
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [absences, setAbsences] = useState<Absence[]>([]);
+  const [horizon, setHorizon] = useState<14 | 30 | 60>(30);
   const [empFilter, setEmpFilter] = useState<'all' | 'logged' | 'not_logged'>('all');
   const [empSearch, setEmpSearch] = useState('');
   const [showAllEmpBars, setShowAllEmpBars] = useState(false);
+
+  const today = useMemo(() => toYmd(new Date().toISOString()), []);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .get<Absence[]>(`/absences?from=${today}&to=${addDays(today, 60)}`)
+      .then((list) => { if (!cancelled) setAbsences(list); })
+      .catch(() => null);
+    return () => { cancelled = true; };
+  }, [today, version]);
+
+  const absView = useMemo(
+    () => buildDashboardAbsences(absences, employees, today, horizon),
+    [absences, employees, today, horizon],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -157,15 +179,18 @@ export function DashboardPage() {
           Добавьте сотрудников, чтобы видеть их активность на дашборде. <a href="#/employees">Добавить сотрудников →</a>
         </div>
       ) : !report || !summary ? (
-        <div className="card dash-empty">
-          <div className="dash-empty-title">
-            {data?.refreshing ? 'Собираем первый снимок активности в фоне…' : 'Снимок активности ещё не собран'}
+        <>
+          <div className="card dash-empty">
+            <div className="dash-empty-title">
+              {data?.refreshing ? 'Собираем первый снимок активности в фоне…' : 'Снимок активности ещё не собран'}
+            </div>
+            <p className="muted small">
+              Данные подтянутся автоматически через несколько секунд — обновлять страницу вручную не нужно.
+              После этого дашборд будет открываться мгновенно и обновляться раз в час.
+            </p>
           </div>
-          <p className="muted small">
-            Данные подтянутся автоматически через несколько секунд — обновлять страницу вручную не нужно.
-            После этого дашборд будет открываться мгновенно и обновляться раз в час.
-          </p>
-        </div>
+          <DashboardAbsencesSection view={absView} horizon={horizon} onHorizon={setHorizon} />
+        </>
       ) : (
         <>
           {/* Компактная полоса KPI */}
@@ -200,6 +225,9 @@ export function DashboardPage() {
               <div className="muted small">всего затронуто: {summary.projectGroups.length}</div>
             </div>
           </div>
+
+          {/* Текущие отсутствия, предстоящие отпуска/отгулы и баланс отгулов */}
+          <DashboardAbsencesSection view={absView} horizon={horizon} onHorizon={setHorizon} />
 
           {/* 4 визуальных графика (2×2) */}
           <div className="dash-charts-grid">
@@ -657,6 +685,171 @@ function TopTasksCard({
           })}
         </div>
       )}
+    </section>
+  );
+}
+
+const HORIZONS: (14 | 30 | 60)[] = [14, 30, 60];
+
+function DashboardAbsencesSection({
+  view,
+  horizon,
+  onHorizon,
+}: {
+  view: DashboardAbsencesView;
+  horizon: 14 | 30 | 60;
+  onHorizon: (h: 14 | 30 | 60) => void;
+}) {
+  const { current, currentCounts, upcoming, dayoffs, totalToWork, totalLeft } = view;
+  const fmtRange = (from: string, to: string) =>
+    from === to ? fmtYmdShort(from) : `${fmtYmdShort(from)} – ${fmtYmdShort(to)}`;
+
+  return (
+    <section className="dash-abs-section">
+      <div className="dash-abs-head">
+        <h2>Отсутствия и отгулы</h2>
+        <a className="btn ghost sm" href="#/absences">Все отсутствия →</a>
+      </div>
+
+      <div className="dash-abs-grid">
+        {/* 1. Текущие отсутствия: отпуск, отгул, больничный */}
+        <div className="card dash-abs-card">
+          <div className="dash-chart-head">
+            <h3>Сейчас отсутствуют</h3>
+            <div className="dash-abs-pills">
+              {currentCounts.vacation > 0 && (
+                <span className="dash-abs-type-chip" style={{ ['--abs' as string]: ABSENCE_TYPES.vacation.color }}>
+                  Отпуск: {currentCounts.vacation}
+                </span>
+              )}
+              {currentCounts.dayoff > 0 && (
+                <span className="dash-abs-type-chip" style={{ ['--abs' as string]: ABSENCE_TYPES.dayoff.color }}>
+                  Отгул: {currentCounts.dayoff}
+                </span>
+              )}
+              {currentCounts.sick > 0 && (
+                <span className="dash-abs-type-chip" style={{ ['--abs' as string]: ABSENCE_TYPES.sick.color }}>
+                  Больничный: {currentCounts.sick}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {current.length === 0 ? (
+            <div className="muted small dash-abs-empty">Все сотрудники сегодня на месте ✓</div>
+          ) : (
+            <div className="dash-abs-list">
+              {current.map((item) => {
+                const metaType = ABSENCE_TYPES[item.type];
+                return (
+                  <div key={item.absence.id} className="dash-abs-row" title={item.absence.comment || undefined}>
+                    <Avatar name={item.employee.name} icon={item.employee.photo} size={24} />
+                    <div className="dash-abs-main">
+                      <div className="dash-abs-top">
+                        <a className="dash-abs-name" href={`#/queues?employee=${item.employee.id}`}>
+                          {item.employee.name}
+                        </a>
+                        <span className="dash-abs-type-chip" style={{ ['--abs' as string]: metaType.color }}>
+                          {metaType.label}
+                        </span>
+                      </div>
+                      <div className="dash-abs-sub muted small">
+                        <span>{fmtRange(item.absence.date_from, item.absence.date_to)}</span>
+                        <span>· {daysLeftLabel(item.daysLeft)}</span>
+                        {item.absence.comment && <span className="dash-abs-comment">· {item.absence.comment}</span>}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 2. Предстоящие отпуска и отгулы */}
+        <div className="card dash-abs-card">
+          <div className="dash-chart-head">
+            <h3>Предстоящие отпуска и отгулы</h3>
+            <div className="seg seg-sm" role="group" aria-label="Горизонт">
+              {HORIZONS.map((h) => (
+                <button key={h} type="button" className={horizon === h ? 'active' : ''} onClick={() => onHorizon(h)}>
+                  {h} дн.
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {upcoming.length === 0 ? (
+            <div className="muted small dash-abs-empty">В ближайшие {horizon} дн. отпусков и отгулов нет</div>
+          ) : (
+            <div className="dash-abs-list">
+              {upcoming.map((item) => {
+                const metaType = ABSENCE_TYPES[item.type];
+                return (
+                  <div key={item.absence.id} className="dash-abs-row" title={item.absence.comment || undefined}>
+                    <Avatar name={item.employee.name} icon={item.employee.photo} size={24} />
+                    <div className="dash-abs-main">
+                      <div className="dash-abs-top">
+                        <a className="dash-abs-name" href={`#/queues?employee=${item.employee.id}`}>
+                          {item.employee.name}
+                        </a>
+                        <span className="dash-abs-type-chip" style={{ ['--abs' as string]: metaType.color }}>
+                          {metaType.label}
+                        </span>
+                      </div>
+                      <div className="dash-abs-sub muted small">
+                        <b className="dash-abs-until">{daysUntilLabel(item.daysUntil)}</b>
+                        <span>· {fmtRange(item.absence.date_from, item.absence.date_to)} ({item.totalDays} дн.)</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 3. Баланс отгулов сотрудников (к отработке и доступно) */}
+        <div className="card dash-abs-card">
+          <div className="dash-chart-head">
+            <h3>Отгулы сотрудников</h3>
+            <div className="dash-abs-pills">
+              {totalToWork > 0 && <span className="chip warn">к отработке: {fmtHalfDays(totalToWork)} дн.</span>}
+              {totalLeft > 0 && <span className="chip accent">доступно: {fmtHalfDays(totalLeft)} дн.</span>}
+            </div>
+          </div>
+
+          {dayoffs.length === 0 ? (
+            <div className="muted small dash-abs-empty">Нет активных отгулов и отработок</div>
+          ) : (
+            <div className="dash-abs-list">
+              {dayoffs.map((row) => (
+                <a key={row.employee.id} className="dash-abs-row dash-abs-link-row" href="#/absences">
+                  <Avatar name={row.employee.name} icon={row.employee.photo} size={24} />
+                  <div className="dash-abs-main">
+                    <div className="dash-abs-top">
+                      <span className="dash-abs-name">{row.employee.name}</span>
+                      <div className="dash-abs-pills">
+                        {row.toWork > 0 && (
+                          <span className="chip warn" title="Выдано отгулов, нужно отработать">
+                            отработать {fmtHalfDays(row.toWork)} дн.
+                          </span>
+                        )}
+                        {row.left > 0 && (
+                          <span className="chip accent" title={`Выдано: ${fmtHalfDays(row.granted)}, использовано: ${fmtHalfDays(row.used)}`}>
+                            доступно {fmtHalfDays(row.left)} дн.
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {row.employee.department && <div className="muted small">{row.employee.department}</div>}
+                  </div>
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </section>
   );
 }
