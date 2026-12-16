@@ -339,6 +339,7 @@ export interface DashboardResponse {
   updatedAt: string | null;
   refreshing: boolean;
   stale: boolean;
+  lastError?: string | null;
   nextRefreshMin: number;
   report: ActivityReport | null;
 }

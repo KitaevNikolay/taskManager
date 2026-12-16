@@ -26,6 +26,11 @@ const WD = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 const weekday = (ymd: string) => WD[new Date(ymd + 'T00:00:00Z').getUTCDay()];
 const fmtTimeMsk = (iso: string) =>
   new Date(iso).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' });
+const fmtUpdatedMsk = (iso: string, todayYmd: string) => {
+  const ymd = toYmd(iso);
+  const hm = fmtTimeMsk(iso);
+  return ymd && ymd !== todayYmd ? `${fmtYmdShort(ymd)} в ${hm}` : `в ${hm}`;
+};
 
 function niceTicks(max: number, count = 4) {
   if (max <= 0) return { top: count, ticks: Array.from({ length: count + 1 }, (_, i) => i) };
@@ -67,7 +72,32 @@ export function DashboardPage() {
   const [empSearch, setEmpSearch] = useState('');
   const [showAllEmpBars, setShowAllEmpBars] = useState(false);
 
-  const today = useMemo(() => toYmd(new Date().toISOString()), []);
+  const [today, setToday] = useState(() => toYmd(new Date().toISOString()));
+  const [pollTick, setPollTick] = useState(0);
+  const lastFocusSyncRef = useRef(Date.now());
+
+  // При возврате во вкладку или раз в 5 минут подтягиваем актуальный снимок из SQLite
+  // (не дёргает Б24 принудительно, но гарантирует свежие «Вчера / Сегодня / Неделя» даже если SSE переподключался)
+  useEffect(() => {
+    const syncClockAndTick = () => {
+      const curDay = toYmd(new Date().toISOString());
+      setToday((prev) => (prev === curDay ? prev : curDay));
+      setPollTick((x) => x + 1);
+    };
+    const onVis = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 30_000) return;
+      lastFocusSyncRef.current = now;
+      syncClockAndTick();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    const id = window.setInterval(syncClockAndTick, 5 * 60_000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.clearInterval(id);
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,7 +131,23 @@ export function DashboardPage() {
         }
       });
     return () => { cancelled = true; };
-  }, [period, dashboardVersion, toast]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [period, dashboardVersion, pollTick, toast]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const triggerManualRefresh = async () => {
+    try {
+      const res = await api.post<{ started: boolean; refreshing: boolean; cooldownSec?: number }>('/dashboard/refresh');
+      if (res.started) {
+        setData((prev) => (prev ? { ...prev, refreshing: true } : prev));
+        toast('Обновляем «Сегодня», «Вчера» и «Эту неделю» в фоне…', 'info');
+      } else if (res.refreshing) {
+        setData((prev) => (prev ? { ...prev, refreshing: true } : prev));
+      } else if (res.cooldownSec) {
+        toast(`Данные только что обновлялись — повторите через ${res.cooldownSec} сек.`, 'info');
+      }
+    } catch (e: any) {
+      toast(e.message, 'error');
+    }
+  };
 
   const report = data?.report || null;
   const departments = meta?.departments || [];
@@ -164,10 +210,22 @@ export function DashboardPage() {
           {data?.refreshing ? (
             <span className="sync-pill">Собираем данные в фоне…</span>
           ) : data?.updatedAt ? (
-            <span className="muted small" title="Фоновое обновление происходит автоматически каждый час">
-              обновлено в {fmtTimeMsk(data.updatedAt)} МСК
+            <span className="muted small" title="Фоновое обновление происходит автоматически каждый час для «Вчера», «Сегодня» и «Этой недели»">
+              обновлено {fmtUpdatedMsk(data.updatedAt, today)} МСК
             </span>
           ) : null}
+          {data?.lastError && !data.refreshing && (
+            <span className="danger-text small" title={data.lastError}>ошибка обновления</span>
+          )}
+          <button
+            type="button"
+            className="btn ghost sm"
+            disabled={!!data?.refreshing}
+            title="Обновить снимки за вчера, сегодня и эту неделю сейчас"
+            onClick={() => void triggerManualRefresh()}
+          >
+            ↻ Обновить
+          </button>
           <a className="btn ghost sm" href="#/activity">Подробный отчёт →</a>
         </div>
       </div>
