@@ -12,6 +12,11 @@ process.env.DB_PATH = dbPath;
 process.env.BITRIX_TASK_WEBHOOK = 'https://bitrix.test/rest/1/test';
 
 const b24Calls: { method: string; params: Record<string, string> }[] = [];
+const mockElapsed: any[] = [
+  { ID: '1', TASK_ID: '501', USER_ID: '10', SECONDS: '3600', COMMENT_TEXT: 'Сегодня', CREATED_DATE: '2026-12-10T11:30:00+03:00' },
+  { ID: '2', TASK_ID: '501', USER_ID: '11', SECONDS: '1800', COMMENT_TEXT: 'Вчера', CREATED_DATE: '2026-12-09T15:00:00+03:00' },
+  { ID: '3', TASK_ID: '502', USER_ID: '10', SECONDS: '900', COMMENT_TEXT: 'Понедельник', CREATED_DATE: '2026-12-07T10:00:00+03:00' },
+];
 const origFetch = globalThis.fetch;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -28,12 +33,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     if (method === 'task.elapseditem.getlist') {
       return new Response(JSON.stringify({
-        result: [
-          { ID: '1', TASK_ID: '501', USER_ID: '10', SECONDS: '3600', COMMENT_TEXT: 'Сегодня', CREATED_DATE: '2026-12-10T11:30:00+03:00' },
-          { ID: '2', TASK_ID: '501', USER_ID: '11', SECONDS: '1800', COMMENT_TEXT: 'Вчера', CREATED_DATE: '2026-12-09T15:00:00+03:00' },
-          { ID: '3', TASK_ID: '502', USER_ID: '10', SECONDS: '900', COMMENT_TEXT: 'Понедельник', CREATED_DATE: '2026-12-07T10:00:00+03:00' },
-        ],
-        total: 3,
+        result: mockElapsed,
+        total: mockElapsed.length,
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
     if (method === 'tasks.task.list') {
@@ -206,4 +207,54 @@ test('refreshDashboardForUser persists today/yesterday/week snapshots and GET /d
   const user2Res = await apiReq('GET', '/dashboard?period=today&noWarm=1', undefined, 2);
   assert.equal(user2Res.status, 200);
   assert.equal(user2Res.data.report, null);
+});
+
+test('refreshDueDashboards refreshes yesterday/today/week when yesterday is stale and captures backdated time entries', async () => {
+  await dashMod.refreshDashboardForUser(1, '2026-12-10');
+  assert.equal(dashMod.areAllPeriodsFresh(1, '2026-12-10'), true);
+
+  // Employee logs backdated time today for yesterday (2026-12-09)
+  mockElapsed.push({
+    ID: '4',
+    TASK_ID: '502',
+    USER_ID: '10',
+    SECONDS: '2700',
+    COMMENT_TEXT: 'Доотметил за вчера',
+    CREATED_DATE: '2026-12-09T18:30:00+03:00',
+  });
+
+  // Simulate only yesterday snapshot being stale (> 1h old) while today is still fresh
+  const twoHoursAgo = new Date(Date.now() - 2 * 3600e3).toISOString();
+  dbMod.q.run("UPDATE dashboard_snapshots SET updated_at = ? WHERE user_id = 1 AND period = 'yesterday'", twoHoursAgo);
+  assert.equal(dashMod.areAllPeriodsFresh(1, '2026-12-10'), false);
+
+  await dashMod.refreshDueDashboards('2026-12-10');
+  assert.equal(dashMod.areAllPeriodsFresh(1, '2026-12-10'), true);
+
+  const yestRes = await apiReq('GET', '/dashboard?period=yesterday&noWarm=1', undefined, 1);
+  assert.equal(yestRes.status, 200);
+  assert.equal(yestRes.data.report.totals[10].seconds, 2700);
+  assert.equal(yestRes.data.report.totals[11].seconds, 1800);
+
+  const weekRes = await apiReq('GET', '/dashboard?period=week&noWarm=1', undefined, 1);
+  assert.equal(weekRes.status, 200);
+  assert.equal(weekRes.data.report.totals[10].seconds, 4500 + 2700);
+});
+
+test('POST /dashboard/refresh enforces cooldown when fresh and starts refresh when stale', async () => {
+  await dashMod.refreshDashboardForUser(1);
+  const cool = await apiReq('POST', '/dashboard/refresh', {}, 1);
+  assert.equal(cool.status, 200);
+  assert.equal(cool.data.started, false);
+  assert.ok(cool.data.cooldownSec > 0);
+
+  // Mark yesterday stale -> manual refresh starts immediately
+  const twoHoursAgo = new Date(Date.now() - 2 * 3600e3).toISOString();
+  dbMod.q.run("UPDATE dashboard_snapshots SET updated_at = ? WHERE user_id = 1 AND period = 'yesterday'", twoHoursAgo);
+  const started = await apiReq('POST', '/dashboard/refresh', {}, 1);
+  assert.equal(started.status, 200);
+  assert.equal(started.data.started, true);
+  assert.equal(started.data.refreshing, true);
+  // Wait for in-flight job to complete before after() closes DB
+  await dashMod.refreshDashboardForUser(1);
 });

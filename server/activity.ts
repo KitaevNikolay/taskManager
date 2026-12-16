@@ -410,7 +410,8 @@ activityApi.get('/activity', async (req, res) => {
   for (const [k, v] of cache) if (v.expires < now) cache.delete(k);
   let hit = cache.get(key);
   if (!hit || req.query.refresh) {
-    const ttl = to < todayYmd() ? 30 * 60e3 : 3 * 60e3;
+    // Вчера и сегодня могут меняться в течение дня (сотрудники доотмечают время) — кешируем ненадолго
+    const ttl = to < addDays(todayYmd(), -1) ? 30 * 60e3 : 3 * 60e3;
     hit = { expires: now + ttl, report: buildReport(u, empIds, from, to, projectGroupIds) };
     cache.set(key, hit);
     hit.report.catch(() => cache.delete(key));
