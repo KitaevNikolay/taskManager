@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { q } from './db.ts';
-import { runRulesFor } from './alerts.ts';
+import { runNoteReminderFor } from './alerts.ts';
 import { ABSENCE_NAMES, isYmd, mskParts, todayYmd } from './calendar.ts';
 import { assertEmployee, SCOPE_SQL } from './scope.ts';
 import { STATUS_NAMES } from './sync.ts';
@@ -280,7 +280,7 @@ notesApi.post('/notes/quick', (req, res) => {
     syncLinks(u, noteId, html);
     return noteId;
   });
-  runRulesFor(u);
+  runNoteReminderFor(u, id);
   scheduleVaultExport(u);
   res.json(parseNote(q.get(`${LIST_SQL} WHERE n.id = ?`, id)));
 });
@@ -541,9 +541,9 @@ notesApi.post('/notes', (req, res) => {
     syncLinks(u, noteId, f.content);
     return noteId;
   });
-  runRulesFor(u);
+  runNoteReminderFor(u, id);
   scheduleVaultExport(u);
-  res.json(parseNote(q.get('SELECT * FROM notes WHERE id = ?', id)));
+  res.json(parseNote(q.get(`${LIST_SQL} WHERE n.id = ?`, id)));
 });
 
 notesApi.put('/notes/:id', (req, res) => {
@@ -558,9 +558,9 @@ notesApi.put('/notes/:id', (req, res) => {
     syncLinks(u, id, f.content);
   });
   if (f.done) q.run('UPDATE alerts SET read_at = ? WHERE note_id = ? AND read_at IS NULL', now(), id);
-  runRulesFor(u);
+  runNoteReminderFor(u, id);
   scheduleVaultExport(u);
-  res.json(parseNote(q.get('SELECT * FROM notes WHERE id = ?', id)));
+  res.json(parseNote(q.get(`${LIST_SQL} WHERE n.id = ?`, id)));
 });
 
 /** Быстрые флаги без пересохранения всего редактора: pinned, done, color, либо content (живой чекбокс) */

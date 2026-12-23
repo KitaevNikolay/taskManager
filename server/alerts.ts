@@ -46,6 +46,24 @@ const fmt = (iso: string) => new Date(iso).toLocaleString('ru-RU', { timeZone: '
 const fmtYmd = (ymd: string) => ymd.split('-').reverse().join('.');
 const ago = (iso: string) => Math.floor((Date.now() - new Date(iso).getTime()) / 86400e3);
 
+/** Быстрая проверка напоминания только для одной заметки (без перебора всех задач Б24 при каждом сохранении) */
+export function runNoteReminderFor(userId: number, noteId: number) {
+  const today = todayYmd();
+  const n = q.get<any>(
+    `SELECT n.id, n.title, n.content_text, n.remind_on, t.title AS tab
+     FROM notes n JOIN note_tabs t ON t.id = n.tab_id
+     WHERE n.id = ? AND t.user_id = ? AND n.done = 0 AND n.remind_on IS NOT NULL AND n.remind_on <= ?`,
+    noteId, userId, today,
+  );
+  if (!n) return;
+  const text = (n.content_text || '').replace(/\s+/g, ' ').trim();
+  addAlert(userId, {
+    key: `note:${n.id}:${n.remind_on}`, type: 'note', noteId: n.id,
+    title: `Напоминание: ${n.title || text.slice(0, 60) || 'заметка'}`,
+    message: `${n.tab}${text ? ' · ' + (text.length > 160 ? text.slice(0, 160) + '…' : text) : ''}`,
+  });
+}
+
 /** Правила по состоянию задач для всех пользователей */
 export function runRules() {
   for (const uid of allUserIds()) runRulesFor(uid);
