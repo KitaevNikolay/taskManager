@@ -341,3 +341,45 @@ test('POST /notes/quick creates inbox tab automatically and linkifies pasted URL
   // Reuses the same auto-created tab
   assert.equal(q2.data.tab_id, q1.data.tab_id);
 });
+
+test('POST/PUT /notes checks only that note reminder (no full task alert scan) and returns tab_title', async () => {
+  // Insert an overdue open B24 task that runRulesFor(1) WOULD turn into an overdue alert if called
+  dbMod.q.run(
+    `INSERT OR REPLACE INTO tasks(id, title, status, stage_id, group_id, responsible_id, responsible_name, deadline, synced_at)
+     VALUES(77701, 'Старая просроченная задача', 2, 0, 7, 10, 'Иванов Иван', '2020-01-01T10:00:00Z', ?)`,
+    new Date().toISOString(),
+  );
+  dbMod.q.run('DELETE FROM alerts WHERE user_id = 1');
+
+  const tab = await apiReq('POST', '/notes/tabs', { title: 'Быстрые правки' }, 1);
+  assert.equal(tab.status, 200);
+
+  // Create note without remind_on — must return tab_title and create ZERO task alerts
+  const created = await apiReq('POST', '/notes', {
+    tab_id: tab.data.id,
+    title: 'Конспект',
+    content: '<p>Первая строка</p>',
+    content_text: 'Первая строка',
+  }, 1);
+  assert.equal(created.status, 200);
+  assert.equal(created.data.tab_title, 'Быстрые правки');
+
+  const taskAlertsAfterPost = dbMod.q.all<any>("SELECT * FROM alerts WHERE user_id = 1 AND type = 'overdue'");
+  assert.equal(taskAlertsAfterPost.length, 0);
+
+  // Update note with past remind_on — must create alert ONLY for this note, still zero overdue task alerts
+  const updated = await apiReq('PUT', `/notes/${created.data.id}`, {
+    tab_id: tab.data.id,
+    title: 'Конспект обновлён',
+    content: '<p>Вторая строка</p>',
+    content_text: 'Вторая строка',
+    remind_on: '2026-01-01',
+  }, 1);
+  assert.equal(updated.status, 200);
+  assert.equal(updated.data.tab_title, 'Быстрые правки');
+
+  const noteAlerts = dbMod.q.all<any>("SELECT * FROM alerts WHERE user_id = 1 AND type = 'note' AND note_id = ?", created.data.id);
+  assert.equal(noteAlerts.length, 1);
+  const taskAlertsAfterPut = dbMod.q.all<any>("SELECT * FROM alerts WHERE user_id = 1 AND type = 'overdue'");
+  assert.equal(taskAlertsAfterPut.length, 0);
+});

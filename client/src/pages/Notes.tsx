@@ -89,6 +89,17 @@ export function NotesPage() {
   const [showDone, setShowDone] = useState(false);
   /** В режиме 'split' — открытая заметка в правой панели; в 'cards'/'graph' — в модалке */
   const [editing, setEditing] = useState<Partial<Note> | null>(null);
+  const editingRef = useRef<Partial<Note> | null>(editing);
+  editingRef.current = editing;
+  /** Счётчик сессий редактора: меняется только при смене заметки, а не когда новая заметка получает id после автосохранения */
+  const [editorSessionKey, setEditorSessionKey] = useState(0);
+  const selectEditing = useCallback((next: Partial<Note> | null, forceNewSession = false) => {
+    const prev = editingRef.current;
+    const sameExisting = !forceNewSession && prev?.id != null && next?.id != null && prev.id === next.id;
+    editingRef.current = next;
+    setEditing(next);
+    if (!sameExisting) setEditorSessionKey((k) => k + 1);
+  }, []);
   const [quickText, setQuickText] = useState('');
   const [newTab, setNewTab] = useState<string | null>(null);
   const [tabEdit, setTabEdit] = useState<Tab | null>(null);
@@ -126,10 +137,10 @@ export function NotesPage() {
 
   const openNote = useCallback((id: number) => {
     api.get<Note>(`/notes/${id}`).then((n) => {
-      setEditing(n);
+      selectEditing(n);
       if (n.tab_id) setTabId(n.tab_id);
     }).catch((e) => toast(e.message, 'error'));
-  }, [toast]);
+  }, [selectEditing, toast]);
 
   /** Новая заметка; если табов нет — создаём первый */
   const startNew = useCallback(async (content = '') => {
@@ -144,8 +155,8 @@ export function NotesPage() {
         return toast(e.message, 'error');
       }
     }
-    setEditing({ tab_id: tab, content, content_text: htmlToPlainText(content), title: '', color: null, pinned: false, done: false, remind_on: null });
-  }, [tabId, loadTabs, toast]);
+    selectEditing({ tab_id: tab, content, content_text: htmlToPlainText(content), title: '', color: null, pinned: false, done: false, remind_on: null }, true);
+  }, [tabId, loadTabs, selectEditing, toast]);
 
   // Ссылки на страницу: #/notes?note=ID, ?link=task:ID, ?new=task:ID&label=…
   const startNewRef = useRef(startNew);
@@ -220,7 +231,7 @@ export function NotesPage() {
       setRemindersOnly(false);
       setTabId(n.tab_id);
       if (mode === 'graph') switchMode('split');
-      setEditing(n);
+      selectEditing(n);
     } catch (e: any) {
       toast(e.message, 'error');
     }
@@ -236,7 +247,7 @@ export function NotesPage() {
       setRemindersOnly(false);
       setTabId(n.tab_id);
       switchMode('split');
-      setEditing(n);
+      selectEditing(n);
       void loadNotes();
     } catch (e: any) {
       toast(e.message, 'error');
@@ -274,13 +285,15 @@ export function NotesPage() {
   const doneCount = useMemo(() => notes.filter((n) => n.done).length, [notes]);
   const filtered = !!search.trim() || !!link || remindersOnly;
 
-  // В режиме «База знаний» автоматически открываем первую заметку таба, если ничего не выбрано
+  // В режиме «База знаний» автоматически открываем первую заметку таба, если ничего не выбрано или переключили таб/фильтр
   useEffect(() => {
     if (mode !== 'split') return;
     if (editing && !editing.id) return; // создаётся новая заметка
     if (editing?.id && visible.some((n) => n.id === editing.id)) return;
-    setEditing(visible[0] || null);
-  }, [mode, visible]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Если открытая заметка относится к текущему табу (например, только что пометили выполненной или ждём подгрузку таба), не выкидываем из редактора
+    if (editing?.id && !filtered && editing.tab_id === tabId) return;
+    selectEditing(visible[0] || null);
+  }, [mode, visible, tabId, filtered]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onNoteDrag = (e: DragEndEvent) => {
     if (!e.over || e.active.id === e.over.id || filtered) return;
@@ -328,7 +341,7 @@ export function NotesPage() {
   const deleteFromSplit = async (id: number) => {
     try {
       await api.del(`/notes/${id}`);
-      setEditing(null);
+      selectEditing(null);
       refresh();
       toast('Заметка удалена', 'ok');
     } catch (e: any) {
@@ -336,15 +349,23 @@ export function NotesPage() {
     }
   };
 
-  const onNoteSynced = useCallback((saved: Note) => {
+  const onNoteSynced = useCallback((saved: Note, metaChanged = false) => {
     setNotes((list) => {
       const exists = list.some((x) => x.id === saved.id);
       if (exists) return list.map((x) => (x.id === saved.id ? { ...x, ...saved } : x));
       return [saved, ...list];
     });
-    setEditing((cur) => (cur && (!cur.id || cur.id === saved.id) ? { ...cur, ...saved } : cur));
-    void loadTabs();
-    void loadRemindersCount();
+    // Обновляем editing на месте без смены editorSessionKey — редактор не размонтируется и фокус не теряется
+    setEditing((cur) => {
+      if (!cur || (cur.id && cur.id !== saved.id)) return cur;
+      const next = { ...cur, ...saved };
+      editingRef.current = next;
+      return next;
+    });
+    if (metaChanged) {
+      void loadTabs();
+      void loadRemindersCount();
+    }
   }, [loadTabs, loadRemindersCount]);
 
   if (!tabs) return <div className="page muted">Загрузка…</div>;
@@ -488,7 +509,7 @@ export function NotesPage() {
                         key={n.id}
                         type="button"
                         className={`notes-list-row ${active ? 'active' : ''} ${n.color ? 'c-' + n.color : ''} ${n.done ? 'done' : ''}`}
-                        onClick={() => setEditing(n)}
+                        onClick={() => selectEditing(n)}
                       >
                         <div className="notes-list-title">
                           {n.pinned && <span title="Закреплено">📌 </span>}
@@ -514,11 +535,11 @@ export function NotesPage() {
               <section className="notes-editor-pane">
                 {editing ? (
                   <NoteEditorPanel
-                    key={editing.id ?? 'new'}
+                    key={editorSessionKey}
                     note={editing}
                     tabs={tabs}
                     inline
-                    onClose={() => setEditing(null)}
+                    onClose={() => selectEditing(null)}
                     onSaved={() => refresh()}
                     onSynced={onNoteSynced}
                     onDelete={editing.id ? () => void deleteFromSplit(editing.id!) : undefined}
@@ -557,7 +578,7 @@ export function NotesPage() {
                 <SortableContext items={visible.map((n) => n.id)} strategy={rectSortingStrategy}>
                   <div className="notes-grid">
                     {visible.map((n) => (
-                      <NoteCard key={n.id} note={n} showTab={filtered} onOpen={() => setEditing(n)} onPatch={(b) => patch(n, b)} onDeleted={refresh} onLink={followLink} />
+                      <NoteCard key={n.id} note={n} showTab={filtered} onOpen={() => selectEditing(n)} onPatch={(b) => patch(n, b)} onDeleted={refresh} onLink={followLink} />
                     ))}
                   </div>
                 </SortableContext>
@@ -569,14 +590,14 @@ export function NotesPage() {
 
       {/* В режимах «Карточки» и «Граф» редактор открывается модалкой */}
       {editing && mode !== 'split' && (
-        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setEditing(null)}>
+        <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && selectEditing(null)}>
           <NoteEditorPanel
-            key={editing.id ?? 'new'}
+            key={editorSessionKey}
             note={editing}
             tabs={tabs}
             inline={false}
-            onClose={() => setEditing(null)}
-            onSaved={() => { setEditing(null); refresh(); }}
+            onClose={() => selectEditing(null)}
+            onSaved={() => { selectEditing(null); refresh(); }}
             onSynced={onNoteSynced}
             onOpenNote={openNote}
             onTabsChanged={loadTabs}
@@ -718,7 +739,7 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
   inline: boolean;
   onClose: () => void;
   onSaved: () => void;
-  onSynced: (saved: Note) => void;
+  onSynced: (saved: Note, metaChanged?: boolean) => void;
   onDelete?: () => void;
   onOpenNote: (id: number) => void;
   onTabsChanged: () => void;
@@ -749,11 +770,25 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
   fRef.current = f;
   const noteIdRef = useRef(noteId);
   noteIdRef.current = noteId;
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
+  const revRef = useRef(0);
+  const savedRevRef = useRef(0);
+  const savedMetaRef = useRef({
+    tab_id: note.tab_id!,
+    done: !!note.done,
+    remind_on: note.remind_on || '',
+  });
+  const inFlightRef = useRef<Promise<number | null> | null>(null);
+  const mountedRef = useRef(true);
+  const onSyncedRef = useRef(onSynced);
+  onSyncedRef.current = onSynced;
 
   const set = (patch: Partial<typeof f>) => {
-    setF((x) => ({ ...x, ...patch }));
+    revRef.current += 1;
+    setF((x) => {
+      const next = { ...x, ...patch };
+      fRef.current = next;
+      return next;
+    });
     setDirty(true);
     setSaveState('idle');
   };
@@ -772,71 +807,142 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
 
   const applyTemplate = (t: { title: string; content: string }) => {
     // Фикс FTS5: сразу вычисляем content_text из HTML шаблона
-    setF((x) => ({ ...x, title: x.title || t.title, content: t.content, content_text: htmlToPlainText(t.content) }));
+    revRef.current += 1;
+    setF((x) => {
+      const next = { ...x, title: x.title || t.title, content: t.content, content_text: htmlToPlainText(t.content) };
+      fRef.current = next;
+      return next;
+    });
     setDirty(true);
+    setSaveState('idle');
     setEditorKey((k) => k + 1);
   };
 
-  const savingRef = useRef(false);
+  const runSingleSave = useCallback(async (): Promise<{ id: number | null; saved: boolean; error?: string }> => {
+    const targetRev = revRef.current;
+    const cur = fRef.current;
+    const textVal = cur.content_text.trim() || htmlToPlainText(cur.content);
+    if (!cur.title.trim() && !textVal) {
+      return { id: noteIdRef.current, saved: false, error: 'Заметка пустая' };
+    }
+    const wasNew = !noteIdRef.current;
+    const body = { ...cur, content_text: textVal, remind_on: cur.remind_on || null };
+    const saved = noteIdRef.current
+      ? await api.put<Note>(`/notes/${noteIdRef.current}`, body)
+      : await api.post<Note>('/notes', body);
+    noteIdRef.current = saved.id;
+    savedRevRef.current = Math.max(savedRevRef.current, targetRev);
+    const prevMeta = savedMetaRef.current;
+    const metaChanged = wasNew
+      || prevMeta.tab_id !== cur.tab_id
+      || prevMeta.done !== cur.done
+      || prevMeta.remind_on !== cur.remind_on;
+    savedMetaRef.current = { tab_id: cur.tab_id, done: cur.done, remind_on: cur.remind_on };
+    if (mountedRef.current) {
+      setNoteId(saved.id);
+      if (revRef.current <= savedRevRef.current) {
+        setDirty(false);
+        setSaveState('saved');
+      } else {
+        // Пользователь успел допечатать текст во время запроса — оставляем dirty = true, чтобы не потерять правки
+        setDirty(true);
+        setSaveState('idle');
+      }
+    }
+    onSyncedRef.current(saved, metaChanged);
+    return { id: saved.id, saved: true };
+  }, []);
+
   const persist = useCallback(async (opts: { closeAfter?: boolean; silent?: boolean } = {}): Promise<number | null> => {
-    if (savingRef.current) return noteIdRef.current;
+    // Если уже идёт автосохранение — дожидаемся его, а не сбрасываем ручной Ctrl+S / «Сохранить»
+    if (inFlightRef.current) {
+      try {
+        await inFlightRef.current;
+      } catch {
+        /* ошибка предыдущего запроса уже показана/обработана */
+      }
+    }
+    if (revRef.current <= savedRevRef.current && noteIdRef.current) {
+      if (!opts.silent) toast('Заметка сохранена', 'ok');
+      if (opts.closeAfter) onSaved();
+      return noteIdRef.current;
+    }
+
     const cur = fRef.current;
     const textVal = cur.content_text.trim() || htmlToPlainText(cur.content);
     if (!cur.title.trim() && !textVal) {
       if (!opts.silent) toast('Заметка пустая', 'error');
       return noteIdRef.current;
     }
-    savingRef.current = true;
-    setSaveState('saving');
-    try {
-      const body = { ...cur, content_text: textVal, remind_on: cur.remind_on || null };
-      const saved = noteIdRef.current
-        ? await api.put<Note>(`/notes/${noteIdRef.current}`, body)
-        : await api.post<Note>('/notes', body);
-      noteIdRef.current = saved.id;
-      setNoteId(saved.id);
-      setDirty(false);
-      setSaveState('saved');
-      onSynced(saved);
-      if (!opts.silent) toast('Заметка сохранена', 'ok');
-      if (opts.closeAfter) onSaved();
-      return saved.id;
-    } catch (e: any) {
-      setSaveState('idle');
-      if (!opts.silent) toast(e.message, 'error');
-      return noteIdRef.current;
-    } finally {
-      savingRef.current = false;
-    }
-  }, [onSaved, onSynced, toast]);
 
-  // Автосохранение (debounce 900 мс) — работает и в «Базе знаний», и в модалке
+    if (mountedRef.current) setSaveState('saving');
+    const task = (async () => {
+      try {
+        let res = await runSingleSave();
+        // При ручном сохранении или закрытии досохраняем правки, сделанные во время запроса
+        while ((!opts.silent || opts.closeAfter) && revRef.current > savedRevRef.current) {
+          res = await runSingleSave();
+        }
+        if (!res.saved && res.error) {
+          if (!opts.silent) toast(res.error, 'error');
+          return res.id;
+        }
+        if (!opts.silent) toast('Заметка сохранена', 'ok');
+        if (opts.closeAfter) onSaved();
+        return res.id;
+      } catch (e: any) {
+        if (mountedRef.current) setSaveState('idle');
+        if (!opts.silent) toast(e.message, 'error');
+        return noteIdRef.current;
+      }
+    })();
+
+    inFlightRef.current = task;
+    try {
+      return await task;
+    } finally {
+      if (inFlightRef.current === task) inFlightRef.current = null;
+    }
+  }, [onSaved, runSingleSave, toast]);
+
+  // Спокойное автосохранение (debounce 2500 мс) — не дёргает фокус и не мешает набору
   useEffect(() => {
-    if (!dirty) return;
+    if (!dirty || saveState === 'saving') return;
     if (!f.title.trim() && !f.content_text.trim()) return;
     const t = setTimeout(() => {
-      void persist({ silent: true });
-    }, 900);
-    return () => clearTimeout(t);
-  }, [dirty, f, persist]);
-
-  // При размонтировании (переключении на другую заметку в «Базе знаний») сбрасываем несохранённые правки на сервер
-  useEffect(() => () => {
-    if (dirtyRef.current && !savingRef.current) {
-      const cur = fRef.current;
-      const textVal = cur.content_text.trim() || htmlToPlainText(cur.content);
-      if (cur.title.trim() || textVal) {
-        const body = { ...cur, content_text: textVal, remind_on: cur.remind_on || null };
-        if (noteIdRef.current) void api.put(`/notes/${noteIdRef.current}`, body).catch(() => null);
-        else void api.post('/notes', body).catch(() => null);
+      if (revRef.current > savedRevRef.current) {
+        void persist({ silent: true });
       }
-    }
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [dirty, f, saveState, persist]);
+
+  // При размонтировании (переключении на другую заметку в «Базе знаний») досохраняем хвост после текущего запроса
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const pending = inFlightRef.current;
+      const flush = () => {
+        if (revRef.current <= savedRevRef.current) return;
+        const cur = fRef.current;
+        const textVal = cur.content_text.trim() || htmlToPlainText(cur.content);
+        if (!cur.title.trim() && !textVal) return;
+        const body = { ...cur, content_text: textVal, remind_on: cur.remind_on || null };
+        const req = noteIdRef.current
+          ? api.put<Note>(`/notes/${noteIdRef.current}`, body)
+          : api.post<Note>('/notes', body);
+        void req.then((saved) => onSyncedRef.current(saved, true)).catch(() => null);
+      };
+      if (pending) void pending.finally(flush);
+      else flush();
+    };
   }, []);
 
   const tryClose = () => (dirty && !inline ? setAskClose(true) : onClose());
 
   const goTo = async (id: number) => {
-    if (dirtyRef.current) await persist({ silent: true });
+    if (revRef.current > savedRevRef.current || inFlightRef.current) await persist({ silent: true });
     onOpenNote(id);
   };
 
@@ -871,7 +977,7 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
   };
 
   const openSlicer = async () => {
-    if (dirtyRef.current || !noteIdRef.current) {
+    if (revRef.current > savedRevRef.current || !noteIdRef.current || inFlightRef.current) {
       await persist({ silent: true });
     }
     setSliceOpen(true);
@@ -949,7 +1055,7 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
       <RichEditor
         key={editorKey}
         value={f.content}
-        autoFocus={!noteId}
+        autoFocus={!note.id}
         mentions={mentions}
         onSelectionText={setSelectionText}
         onChange={(html, text) => set({ content: html, content_text: text })}
@@ -994,17 +1100,17 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
             <div className="row">
               <span className="small">Есть несохранённые изменения</span>
               <button className="btn ghost" onClick={onClose}>Не сохранять</button>
-              <button className="btn primary" disabled={saveState === 'saving'} onClick={() => void persist({ closeAfter: true })}>Сохранить</button>
+              <button className="btn primary" onClick={() => void persist({ closeAfter: true })}>Сохранить</button>
             </div>
           ) : (
             <div className="row">
               <button className="btn ghost" onClick={tryClose}>Закрыть</button>
-              <button className="btn primary" disabled={saveState === 'saving'} onClick={() => void persist({ closeAfter: true })}>Сохранить</button>
+              <button className="btn primary" onClick={() => void persist({ closeAfter: true })}>Сохранить</button>
             </div>
           )
         ) : (
           dirty && (
-            <button className="btn sm primary" disabled={saveState === 'saving'} onClick={() => void persist()}>
+            <button className="btn sm primary" onClick={() => void persist()}>
               Сохранить сейчас
             </button>
           )
@@ -1019,10 +1125,16 @@ function NoteEditorPanel({ note, tabs, inline, onClose, onSaved, onSynced, onDel
           onClose={() => setSliceOpen(false)}
           onCreated={(updatedNote) => {
             if (updatedNote) {
-              setF((x) => ({ ...x, content: updatedNote.content, content_text: updatedNote.content_text }));
+              setF((x) => {
+                const next = { ...x, content: updatedNote.content, content_text: updatedNote.content_text };
+                fRef.current = next;
+                return next;
+              });
+              savedRevRef.current = revRef.current;
               setDirty(false);
+              setSaveState('saved');
               setEditorKey((k) => k + 1);
-              onSynced(updatedNote);
+              onSyncedRef.current(updatedNote, false);
             }
           }}
         />
